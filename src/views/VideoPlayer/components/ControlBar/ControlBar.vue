@@ -6,25 +6,29 @@
     <div
       ref="progressBarRef"
       class="flex-1 h-1.5 bg-white/20 rounded cursor-pointer relative group"
-      @mousedown="handleProgressMouseDown"
-      @mousemove="handleProgressHover"
+      style="touch-action: none"
+      @pointerdown="handleProgressDown"
+      @pointermove="handleProgressMove"
+      @pointerup="handleProgressUp"
+      @pointercancel="cancelProgress"
+      @lostpointercapture="cancelProgress"
       @mouseenter="showTooltip = true"
       @mouseleave="showTooltip = false"
     >
       <!-- 播放进度条 -->
       <NEl
         class="h-full bg-(--primary-color) rounded absolute top-0 left-0"
-        :style="{ width: `${progress}%` }"
+        :style="{ width: `${displayProgress}%` }"
       ></NEl>
       <!-- 进度条拖动手柄 -->
       <NEl
         class="h-3 w-3 rounded-full bg-(--primary-color) absolute top-1/2 -translate-y-1/2 -ml-1.5 opacity-0 group-hover:opacity-100 transition-opacity shadow-md"
         :class="{ 'opacity-100!': isDraggingProgress }"
-        :style="{ left: `${progress}%` }"
+        :style="{ left: `${displayProgress}%` }"
       ></NEl>
     </div>
     <div class="ml-4 text-white text-sm min-w-25 text-right tabular-nums">
-      {{ formatTime(currentTime) }} / {{ formatTime(duration) }}
+      {{ formatTime(isDraggingProgress ? hoverTime : currentTime) }} / {{ formatTime(duration) }}
     </div>
   </div>
   <!-- 控制栏 -->
@@ -226,44 +230,28 @@
   };
 
   // 进度条点击与拖拽
-  const handleProgressMouseDown = (e: MouseEvent) => {
-    if (!progressBarRef.value) return;
-
-    isDraggingProgress.value = true;
-    const wasPlaying = playing.value;
-    if (wasPlaying) playing.value = false;
-
-    const seekToPosition = (clientX: number) => {
-      const rect = progressBarRef.value!.getBoundingClientRect();
-      const position = Math.max(0, Math.min((clientX - rect.left) / rect.width, 1));
-      emit('seek', position * props.duration);
-    };
-
-    // 立即跳转到点击位置
-    seekToPosition(e.clientX);
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      seekToPosition(moveEvent.clientX);
-    };
-
-    const onMouseUp = () => {
-      isDraggingProgress.value = false;
-      if (wasPlaying) playing.value = true;
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
-    };
-
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
-  };
-
-  const handleProgressHover = (e: MouseEvent) => {
-    if (!progressBarRef.value || !props.duration) return;
-    const rect = progressBarRef.value.getBoundingClientRect();
-    const position = Math.max(0, Math.min((e.clientX - rect.left) / rect.width, 1));
-    hoverTime.value = position * props.duration;
-    tooltipX.value = e.clientX;
-  };
+  const displayProgress=computed(()=>isDraggingProgress.value && props.duration>0 ? hoverTime.value/props.duration*100:props.progress);
+  let pointerId:number|null=null;
+  function handleProgressDown(e:PointerEvent){
+    if(!e.isPrimary||e.button!==0||!progressBarRef.value||!Number.isFinite(props.duration)||props.duration<=0)return;
+    e.preventDefault();pointerId=e.pointerId;isDraggingProgress.value=true;showTooltip.value=true;
+    progressBarRef.value.setPointerCapture(e.pointerId);handleProgressMove(e);
+  }
+  function handleProgressMove(e:PointerEvent){
+    if(!progressBarRef.value||!props.duration||pointerId!==null&&e.pointerId!==pointerId)return;
+    const rect=progressBarRef.value.getBoundingClientRect();
+    if(!rect.width)return;
+    hoverTime.value=Math.max(0,Math.min((e.clientX-rect.left)/rect.width,1))*props.duration;
+    tooltipX.value=e.clientX;
+  }
+  function cancelProgress(){pointerId=null;isDraggingProgress.value=false;showTooltip.value=false;}
+  function handleProgressUp(e:PointerEvent){
+    if(pointerId!==e.pointerId)return;
+    handleProgressMove(e);emit('seek',hoverTime.value);
+    cancelProgress();
+    if(progressBarRef.value?.hasPointerCapture(e.pointerId))progressBarRef.value.releasePointerCapture(e.pointerId);
+  }
+  onBeforeUnmount(cancelProgress);
 
   // 音量
   const changeVolume = (val: number) => {

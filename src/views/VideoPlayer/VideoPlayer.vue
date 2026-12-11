@@ -14,7 +14,7 @@
           :transition="{ duration: 0.3 }"
           class="w-full h-full object-contain cursor-pointer"
           :class="{ 'cursor-none!': !controlsVisible && playing }"
-          :style="{ filter: 'brightness(' + videoBrightness + ')', touchAction: 'none', userSelect: 'none' }"
+          :style="{ filter: 'brightness(' + videoBrightness + ')', objectFit: fitMode, touchAction: 'none', userSelect: 'none' }"
           @pointerdown="gestures.down"
           @pointermove="gestures.move"
           @pointerup="gestures.up"
@@ -57,6 +57,8 @@
             </NEllipsis>
           </div>
         </AnimatePresence>
+        <div v-if="showInfo" class="absolute top-12 left-4 z-20 text-xs text-white bg-black/60 px-2 py-1 rounded pointer-events-none">{{ videoInfo }} · {{ playbackOrder }}<span v-if="loopA!==null && loopB!==null"> · A-B {{ Math.floor(loopA) }}–{{ Math.floor(loopB) }}s</span></div>
+        <NButton v-if="locked" class="absolute top-4 right-4 z-30" size="small" @click="locked=false">解除锁定</NButton>
         <!-- 居中提示 -->
         <CenterIndicator ref="centerIndicatorRef" />
         <!-- 字幕显示层 -->
@@ -80,6 +82,7 @@
             :exit="{ opacity: 0, y: 20 }"
             class="absolute bottom-0 left-0 w-full px-4 py-2 bg-linear-to-t from-black/90 to-transparent z-20 box-border"
           >
+            <div class="flex justify-end"><NDropdown :options="moreOptions" @select="handleMore"><NButton size="tiny" quaternary class="text-white!">更多 ⋯</NButton></NDropdown></div>
             <ControlBar
               v-model:playing="playing"
               v-model:muted="muted"
@@ -178,6 +181,29 @@
     if (remember) settingStore.playerGestureSetting.brightness = videoBrightness.value;
   });
   const firstLoaded = ref(true);
+  let playbackVersion=0;
+  let playlistVersion=0;
+  let activePickCode='';
+  let loadingSource=false;
+  let savedAt=0;
+  let lastSaved=-1;
+  const fitMode=ref<'contain'|'cover'|'fill'|'none'>('contain');
+  const playbackOrder=ref<'sequence'|'loop'|'single'|'random'>('sequence');
+  const locked=ref(false);
+  const loopA=ref<number|null>(null);
+  const loopB=ref<number|null>(null);
+  const alwaysOnTop=ref(false);
+  const showInfo=ref(false);
+  const manualHidden=ref(false);
+  const videoInfo=computed(()=>videoRef.value ? `${videoRef.value.videoWidth} × ${videoRef.value.videoHeight} · ${rate.value}× · ${Math.round(volume.value*100)}%` : '');
+  const moreOptions=computed(()=>[
+    {label:'画面：适应',key:'contain'},{label:'画面：填满',key:'cover'},{label:'画面：拉伸',key:'fill'},{label:'画面：原始尺寸',key:'none'},
+    {label:'顺序播放',key:'sequence'},{label:'列表循环',key:'loop'},{label:'单集循环',key:'single'},{label:'随机播放',key:'random'},
+    {label:'设置 A 点',key:'a'},{label:'设置 B 点',key:'b'},{label:'取消 A-B 循环',key:'clearAB'},
+    {label:alwaysOnTop.value?'取消置顶':'窗口置顶',key:'top'},
+    {label:showInfo.value?'隐藏播放信息':'播放信息',key:'info'},
+    {label:'自定义倍速',key:'speed'}, {label:'锁定手势',key:'lock'},
+  ]);
   const controlsVisible = ref(true);
   const { start: startControlsHideTimer, stop: stopControlsHideTimer } = useTimeoutFn(() => {
     controlsVisible.value = false;
@@ -256,9 +282,9 @@
   });
 
   // 是否有上一个/下一个视频
-  const hasPreviousVideo = computed(() => currentVideoIndex.value > 0);
+  const hasPreviousVideo = computed(() => currentVideoIndex.value > 0 || playbackOrder.value==='loop' && videoList.value.length>1);
   const hasNextVideo = computed(
-    () => videoList.value.length > 0 && currentVideoIndex.value < videoList.value.length - 1,
+    () => videoList.value.length > 0 && (currentVideoIndex.value < videoList.value.length - 1 || playbackOrder.value==='loop' || playbackOrder.value==='random' && videoList.value.length>1),
   );
 
   // 当前 Tauri 窗口实例
@@ -273,10 +299,15 @@
   });
 
   const unlisten = listen('set-video-list', async (event) => {
-    file.value = event.payload as MyFile;
-    pickCode.value = file.value.pc;
-    await changeVideoUrl();
-    getFileList();
+    const payload=event.payload as MyFile | {file:MyFile; playlist:MyFile[]|null} | null;
+    if(!payload)return;
+    const incoming='file' in payload?payload.file:payload;
+    if(!incoming?.pc)return;
+    const provided='file' in payload?payload.playlist:null;
+    playlistVersion++;
+    videoList.value=provided?.length ? provided : [incoming];
+    void switchVideo(incoming);
+    if(!provided?.length) void getFileList(incoming);
   });
 
   let unlistenCloseRequested: (() => void) | null = null;
@@ -304,6 +335,8 @@
   });
 
   onBeforeUnmount(() => {
+    playbackVersion++; playlistVersion++;
+    void saveProgress(true);
     destroyHls();
     // 清理事件监听器，忽略资源已失效的错误
     unlisten.then((f) => f()).catch(() => {});
@@ -327,60 +360,61 @@
     mediaRecoveryAttempts = 0;
   };
 
-  const handleChangeVideo = async (value: string) => {
-    if (!videoRef.value) return;
-    const selectedFile = videoList.value.find((item) => item.pc === value);
-    if (selectedFile) {
-      file.value = selectedFile;
-      pickCode.value = selectedFile.pc;
-      await changeVideoUrl();
-    }
-  };
+  async function saveProgress(force=false) {
+    const pc=activePickCode, time=Math.floor(currentTime.value);
+    if(!pc || loadingSource || !settingStore.videoPlayerSetting.isHistory || time<=0) return;
+    if(!force && (time===lastSaved || Date.now()-savedAt<10000)) return;
+    lastSaved=time; savedAt=Date.now();
+    try { await saveVideoHistory({pick_code:pc,time}); } catch { /* history failure never blocks playback */ }
+  }
 
-  const getVideoPlayUrl = async () => {
-    if (!file.value) return;
-    const res = await videoPlayUrl({
-      pick_code: file.value.pc,
-    });
-    videoUrlList.value = res.data.video_url;
-    resolutions.value = res.data.video_url.map((item) => ({
-      label: item.title,
-      value: item.definition_n,
-    }));
-  };
-
-  const getVideoHistory = async () => {
-    if (!file.value || !settingStore.videoPlayerSetting.isHistory) return;
-    const res = await videoHistory({
-      pick_code: file.value.pc,
-    });
-    historyTime.value = res.data.time || 0;
-  };
-
-  // 获取字幕列表
-  const getSubtitleList = async () => {
-    if (!file.value) return;
+  async function switchVideo(next:MyFile) {
+    void saveProgress(true);
+    gestures.cancel();
+    pauseHistorySave();
+    const version=++playbackVersion;
+    loadingSource=true;
+    activePickCode='';
+    file.value=next;
+    pickCode.value=next.pc;
+    loopA.value=null; loopB.value=null;
+    historyTime.value=0; videoUrlList.value=[]; resolutions.value=[];
+    subtitleList.value=[]; currentSubtitleSid.value=undefined; subtitleEnabled.value=false;
+    playing.value=false;
+    destroyHls();
+    waiting.value=true;
+    const pc=next.pc;
+    const history=settingStore.videoPlayerSetting.isHistory ? videoHistory({pick_code:pc}).send().catch(()=>null) : Promise.resolve(null);
+    const subtitles=videoSubtitle({pick_code:pc}).send().catch(()=>null);
     try {
-      const res = await videoSubtitle({ pick_code: file.value.pc });
-      subtitleList.value = res.data.list || [];
-      // 根据设置决定是否默认启用字幕
-      const shouldEnable = settingStore.subtitleStyleSetting.defaultEnabled;
-      if (res.data.autoload) {
-        currentSubtitleSid.value = res.data.autoload.sid;
-        subtitleEnabled.value = shouldEnable;
-      } else if (subtitleList.value.length > 0) {
-        currentSubtitleSid.value = subtitleList.value[0]!.sid;
-        subtitleEnabled.value = shouldEnable;
-      } else {
-        currentSubtitleSid.value = undefined;
-        subtitleEnabled.value = false;
-      }
-    } catch (e) {
-      console.warn('获取字幕列表失败', e);
-      subtitleList.value = [];
-      currentSubtitleSid.value = undefined;
-      subtitleEnabled.value = false;
+      const result=await videoPlayUrl({pick_code:pc});
+      const h=await history;
+      if(version!==playbackVersion)return;
+      historyTime.value=h?.data.time||0;
+      videoUrlList.value=result.data.video_url||[];
+      resolutions.value=videoUrlList.value.map(item=>({label:item.title,value:item.definition_n}));
+      if(!videoUrlList.value.length)throw new Error('无可用的视频源');
+      const highest=videoUrlList.value.reduce((x,y)=>x.definition_n>y.definition_n?x:y);
+      const preferred=settingStore.videoPlayerSetting.defaultQuality;
+      const selected=videoUrlList.value.find(item=>item.definition_n===preferred)||highest;
+      currentResolution.value=selected.definition_n;
+      activePickCode=pc;lastSaved=-1;savedAt=0;
+      loadVideo(selected.url,historyTime.value,settingStore.videoPlayerSetting.autoPlay);
+      appWindow.setTitle(next.fn).catch(()=>{});
+      const sub=await subtitles;
+      if(version!==playbackVersion)return;
+      subtitleList.value=sub?.data.list||[];
+      currentSubtitleSid.value=sub?.data.autoload?.sid||subtitleList.value[0]?.sid;
+      subtitleEnabled.value=!!currentSubtitleSid.value && settingStore.subtitleStyleSetting.defaultEnabled;
+      await nextTick();
+      if(version===playbackVersion && subtitleEnabled.value) subtitleLayerRef.value?.loadSubtitle();
+    } catch {
+      if(version===playbackVersion) { loadingSource=false; waiting.value=false; message.error('视频加载失败，请重新选择视频重试'); }
     }
+  }
+  const handleChangeVideo=async(value:string)=>{
+    const next=videoList.value.find(item=>item.pc===value);
+    if(next && next.pc!==activePickCode) await switchVideo(next);
   };
 
   // 切换字幕
@@ -408,28 +442,15 @@
 
   // 定时保存播放历史
   const { pause: pauseHistorySave, resume: resumeHistorySave } = useIntervalFn(
-    () => {
-      if (!videoRef.value || !file.value || !settingStore.videoPlayerSetting.isHistory) return;
-      saveVideoHistory({
-        pick_code: file.value.pc,
-        time: Math.floor(currentTime.value),
-      }).send();
-    },
-    5000,
-    { immediate: false },
-  );
-
-  watch(playing, (val) => {
-    if (val) {
-      resumeHistorySave();
-    } else {
-      pauseHistorySave();
-    }
+    () => { void saveProgress(); },10000,{immediate:false});
+  watch(playing,(val)=>{if(val)resumeHistorySave();else {pauseHistorySave();void saveProgress(true);}});
+  watch(currentTime,(time)=>{
+    if(loopA.value!==null && loopB.value!==null && time>=loopB.value && !seeking.value && !loadingSource) seek(loopA.value);
   });
 
   // 播放结束时保存历史并尝试播放下一个
   watch(ended, (val) => {
-    if (!val || !file.value) return;
+    if (!val || !file.value || loadingSource || activePickCode!==file.value.pc) return;
     if (settingStore.videoPlayerSetting.isHistory) {
       saveVideoHistory({
         pick_code: file.value.pc,
@@ -437,48 +458,44 @@
       }).send();
     }
     // 自动播放下一个视频
-    if (hasNextVideo.value && settingStore.videoPlayerSetting.autoPlay) {
-      handleNextVideo();
-    }
+    if(playbackOrder.value==='single'){seek(0);playing.value=true;return;}
+    if (hasNextVideo.value && settingStore.videoPlayerSetting.autoPlay) void handleNextVideo();
   });
 
   // 持久化音量设置
-  watch(volume, (val) => {
-    settingStore.videoPlayerSetting.defaultVolume = val;
-  });
+  watchDebounced(volume,(val)=>{settingStore.videoPlayerSetting.defaultVolume=val;},{debounce:400,maxWait:1500});
 
   // 迭代式获取文件列表，避免递归调用栈溢出
-  const getFileList = async () => {
-    let offset = 0;
-    const limit = 1150;
-    videoList.value = [];
-
-    while (true) {
-      const res = await fileList({
-        cid: file.value?.pid,
-        show_dir: 0,
-        offset,
-        type: 4,
-        limit,
-        cur: 1,
-      });
-      videoList.value.push(...res.data);
-      if (videoList.value.length >= res.count) break;
-      offset += limit;
-    }
+  const getFileList=async(selected:MyFile)=>{
+    const version=++playlistVersion;
+    let offset=0; const limit=1000;const items=new Map<string,MyFile>();
+    try {
+      while(version===playlistVersion){
+        const res=await fileList({cid:selected.pid,show_dir:0,offset,type:4,limit,cur:1});
+        if(version!==playlistVersion)return;
+        let added=0;
+        for(const item of res.data)if(item.pc && !items.has(item.pc)){items.set(item.pc,item);added++;}
+        offset+=res.data.length;
+        if(offset>=Number(res.count))break;
+        if(!added || !res.data.length)throw new Error('视频列表分页异常');
+      }
+      if(version===playlistVersion){if(!items.has(selected.pc))items.set(selected.pc,selected);videoList.value=[...items.values()];}
+    }catch{if(version===playlistVersion)message.warning('视频列表未完整加载');}
   };
 
   // 加载视频
-  const loadVideo = (url: string, seekTime?: number) => {
+  const loadVideo = (url: string, seekTime?: number, shouldPlay=playing.value) => {
     if (!videoRef.value) return;
 
     waiting.value = true;
+    loadingSource=true;
+    const version=playbackVersion;
     destroyHls();
 
     if (!Hls.isSupported()) {
       // Tauri WebView 下一般不需要原生 HLS 回退，提示用户
       message.error('当前环境不支持 HLS 视频播放');
-      waiting.value = false;
+      waiting.value = false; loadingSource=false;
       return;
     }
 
@@ -511,11 +528,14 @@
       },
     });
 
-    hls.loadSource(url);
-    hls.attachMedia(videoRef.value);
+    const instance=hls;
+    instance.loadSource(url);
+    instance.attachMedia(videoRef.value);
 
-    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+    instance.on(Hls.Events.MANIFEST_PARSED, () => {
+      if(hls!==instance || version!==playbackVersion)return;
       waiting.value = false;
+      loadingSource=false;
 
       // 设置播放速率
       if (videoRef.value) {
@@ -526,13 +546,13 @@
       }
 
       // 自动播放
-      if (settingStore.videoPlayerSetting.autoPlay) {
-        playing.value = true;
-      }
+      playing.value=shouldPlay;
+      if(shouldPlay)resumeHistorySave();
     });
 
-    hls.on(Hls.Events.ERROR, (_event, data) => {
-      console.warn('[HLS Error]', data.type, data.details, data.url, data.fatal);
+    instance.on(Hls.Events.ERROR, (_event, data) => {
+      if(hls!==instance||version!==playbackVersion)return;
+      console.warn('[HLS Error]', data.type, data.details, data.fatal);
       if (!data.fatal) return;
 
       switch (data.type) {
@@ -542,7 +562,7 @@
             message.warning(
               `网络错误（${data.details}），正在第 ${networkRecoveryAttempts} 次重试...`,
             );
-            hls?.startLoad();
+            instance.startLoad();
           } else {
             message.error('网络错误，重试次数已用尽，请检查网络连接');
             waiting.value = false;
@@ -552,7 +572,7 @@
           if (mediaRecoveryAttempts < MAX_RECOVERY_ATTEMPTS) {
             mediaRecoveryAttempts++;
             message.warning(`媒体错误，正在第 ${mediaRecoveryAttempts} 次恢复...`);
-            hls?.recoverMediaError();
+            instance.recoverMediaError();
           } else {
             message.error('媒体错误，恢复失败');
             waiting.value = false;
@@ -580,12 +600,13 @@
 
   const hideControlsDelayed = () => {
     stopControlsHideTimer();
-    if (isHovered.value) return;
+    if (isHovered.value || gestures.active.value || locked.value) return;
     startControlsHideTimer();
   };
 
   const handleMouseMove = (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse' || gestures.active.value || event.buttons) return;
+    if (event.pointerType !== 'mouse' || gestures.active.value || event.buttons || locked.value) return;
+    if(manualHidden.value){ if(Math.hypot(event.movementX,event.movementY)<12)return; manualHidden.value=false; }
     showControls();
     hideControlsDelayed();
   };
@@ -601,20 +622,20 @@
   const keyPressInterval = 300;
   const arrowLeftCount = ref(0);
   const arrowRightCount = ref(0);
-  const skipSeconds = 5;
+  const skipSeconds = computed(()=>gestureSettings.value.skipSeconds);
 
   const { start: resetArrowLeftCount } = useTimeoutFn(() => {
     if (arrowLeftCount.value > 0) {
-      centerIndicatorRef.value?.show('backward', skipSeconds * arrowLeftCount.value);
-      seek(currentTime.value - skipSeconds * arrowLeftCount.value);
+      centerIndicatorRef.value?.show('backward', skipSeconds.value * arrowLeftCount.value);
+      seek(currentTime.value - skipSeconds.value * arrowLeftCount.value);
       arrowLeftCount.value = 0;
     }
   }, keyPressInterval);
 
   const { start: resetArrowRightCount } = useTimeoutFn(() => {
     if (arrowRightCount.value > 0) {
-      centerIndicatorRef.value?.show('forward', skipSeconds * arrowRightCount.value);
-      seek(currentTime.value + skipSeconds * arrowRightCount.value);
+      centerIndicatorRef.value?.show('forward', skipSeconds.value * arrowRightCount.value);
+      seek(currentTime.value + skipSeconds.value * arrowRightCount.value);
       arrowRightCount.value = 0;
     }
   }, keyPressInterval);
@@ -703,23 +724,10 @@
   };
 
   // 切换分辨率（保持当前进度和播放状态）
-  const changeResolution = (value: number) => {
+  const changeResolution=(value:number)=>{
     gestures.cancel();
-    const resolution = videoUrlList.value.find((res) => res.definition_n === value);
-    if (resolution) {
-      const currentPlaybackTime = currentTime.value;
-      const wasPlaying = playing.value;
-      loadVideo(resolution.url, currentPlaybackTime);
-      // 恢复播放状态
-      if (wasPlaying) {
-        const unwatch = watch(waiting, (isWaiting) => {
-          if (!isWaiting) {
-            playing.value = true;
-            unwatch();
-          }
-        });
-      }
-    }
+    const resolution=videoUrlList.value.find(res=>res.definition_n===value);
+    if(resolution)loadVideo(resolution.url,currentTime.value,playing.value);
   };
 
   // 切换播放速度
@@ -749,7 +757,7 @@
   const gestures = usePlayerGestures({
     settings: () => gestureSettings.value,
     bounds: () => videoContainer.value?.getBoundingClientRect(),
-    ready: () => !!videoRef.value && !!file.value,
+    ready: () => !!videoRef.value && !!file.value && !locked.value && !loadingSource,
     time: () => currentTime.value,
     duration: () => duration.value,
     volume: () => volumeLevel.value,
@@ -773,8 +781,8 @@
       if (gestureSettings.value.hints) centerIndicatorRef.value?.show(playing.value ? 'play' : 'pause');
     },
     toggleControls: () => {
-      if (controlsVisible.value) { stopControlsHideTimer(); controlsVisible.value = false; }
-      else { showControls(); hideControlsDelayed(); }
+      if (controlsVisible.value) { stopControlsHideTimer(); controlsVisible.value = false; manualHidden.value=true; }
+      else { manualHidden.value=false; showControls(); hideControlsDelayed(); }
     },
     fullscreen: () => { void toggleFullscreen(); },
     hint: (kind, value) => centerIndicatorRef.value?.show(kind, value),
@@ -782,54 +790,39 @@
   watch(() => [gestureSettings.value.mouse, gestureSettings.value.touch], () => gestures.cancel());
   watch(() => file.value?.pc, () => gestures.cancel(), {flush:'sync'});
 
-  const handleNextVideo = async () => {
-    if (!hasNextVideo.value) {
-      message.warning('已经是最后一个视频了');
+  const handleNextVideo=async()=>{
+    if(!hasNextVideo.value)return;
+    let index=currentVideoIndex.value+1;
+    if(playbackOrder.value==='random' && videoList.value.length>1) {
+      const candidates=videoList.value.filter(item=>item.pc!==file.value?.pc);
+      const next=candidates[Math.floor(Math.random()*candidates.length)];
+      if(next)await switchVideo(next);
       return;
     }
-    const nextVideo = videoList.value[currentVideoIndex.value + 1];
-    if (!nextVideo) return;
-    file.value = nextVideo;
-    pickCode.value = nextVideo.pc;
-    await changeVideoUrl();
+    if(index>=videoList.value.length)index=0;
+    const next=videoList.value[index];
+    if(next)await switchVideo(next);
   };
-
-  const handlePreviousVideo = async () => {
-    if (!hasPreviousVideo.value) {
-      message.warning('已经是第一个视频了');
-      return;
-    }
-    const previousVideo = videoList.value[currentVideoIndex.value - 1];
-    if (!previousVideo) return;
-    file.value = previousVideo;
-    pickCode.value = previousVideo.pc;
-    await changeVideoUrl();
+  const handlePreviousVideo=async()=>{
+    if(!hasPreviousVideo.value)return;
+    const index=currentVideoIndex.value>0?currentVideoIndex.value-1:videoList.value.length-1;
+    const next=videoList.value[index];if(next)await switchVideo(next);
   };
-
-  const changeVideoUrl = async () => {
-    gestures.cancel();
-    pauseHistorySave();
-    await getVideoPlayUrl();
-    await Promise.all([getVideoHistory(), getSubtitleList()]);
-    if (videoUrlList.value.length === 0) {
-      message.error('无可用的视频源');
-      return;
+  function handleMore(key:string) {
+    switch(key){
+      case 'contain':case 'cover':case 'fill':case 'none':fitMode.value=key;break;
+      case 'sequence':case 'loop':case 'single':case 'random':playbackOrder.value=key;break;
+      case 'a':loopA.value=currentTime.value;loopB.value=null;message.info('已设置 A 点');break;
+      case 'b':if(loopA.value!==null && currentTime.value>loopA.value+0.5){loopB.value=currentTime.value;message.success('A-B 循环已开启');}else message.warning('请先设置早于 B 点的 A 点');break;
+      case 'clearAB':loopA.value=null;loopB.value=null;break;
+      case 'top':void appWindow.setAlwaysOnTop(!alwaysOnTop.value).then(()=>{alwaysOnTop.value=!alwaysOnTop.value;}).catch(()=>message.warning('窗口置顶失败'));break;
+      case 'info':showInfo.value=!showInfo.value;break;
+      case 'lock':gestures.cancel();locked.value=true;controlsVisible.value=false;break;
+      case 'speed': {
+        const input=window.prompt('输入播放倍速（0.25–5）',String(rate.value));
+        if(input!==null){const value=Number(input);if(Number.isFinite(value)&&value>=0.25&&value<=5)changePlaybackSpeed(value);else message.warning('无效倍速');}
+        break;
+      }
     }
-    const highestResolution = videoUrlList.value.reduce((prev, current) =>
-      prev.definition_n > current.definition_n ? prev : current,
-    );
-    currentResolution.value = highestResolution.definition_n;
-    loadVideo(highestResolution.url);
-
-    // 加载字幕
-    await nextTick();
-    if (subtitleEnabled.value) {
-      subtitleLayerRef.value?.loadSubtitle();
-    }
-
-    // 更新 Tauri 窗口标题
-    if (file.value) {
-      appWindow.setTitle(file.value.fn).catch(() => {});
-    }
-  };
+  }
 </script>

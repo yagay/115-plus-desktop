@@ -15,6 +15,7 @@ export default class CustomLoader implements Loader<LoaderContext> {
   private callbacks: LoaderCallbacks<LoaderContext> | null = null;
   private abortController: AbortController | null = null;
   private timeoutId: ReturnType<typeof setTimeout> | null = null;
+  private generation=0;
 
   constructor(_config?: any) {}
 
@@ -39,6 +40,7 @@ export default class CustomLoader implements Loader<LoaderContext> {
   }
 
   abort(): void {
+    this.generation++;
     this.clearTimeout();
     if (this.abortController) {
       this.abortController.abort();
@@ -59,6 +61,8 @@ export default class CustomLoader implements Loader<LoaderContext> {
     _config: LoaderConfiguration,
     callbacks: LoaderCallbacks<LoaderContext>,
   ): void {
+    this.abort();
+    const generation=++this.generation;
     this.context = context;
     this.callbacks = callbacks;
     this.stats = this.createDefaultStats();
@@ -70,23 +74,25 @@ export default class CustomLoader implements Loader<LoaderContext> {
     this.timeoutId = setTimeout(() => {
       if (!this.stats.aborted) {
         this.abort();
-        this.onError(0, 'Request timeout');
+        callbacks.onTimeout(this.stats,context,null);
       }
     }, 30000);
 
+    const headers=new Headers(context.headers || {});
+    if(typeof context.rangeStart==='number' && typeof context.rangeEnd==='number' && context.rangeEnd>context.rangeStart) headers.set('Range',`bytes=${context.rangeStart}-${context.rangeEnd-1}`);
     fetch(context.url, {
-      headers: context.headers || {},
+      headers,
       signal: this.abortController.signal,
     })
       .then(async (response) => {
-        this.clearTimeout();
-        if (this.stats.aborted) return;
+        if (generation!==this.generation || this.stats.aborted) return;
 
         const endTime = performance.now();
         this.stats.loading.first = this.stats.loading.first || endTime;
-        this.stats.loading.end = endTime;
+
 
         if (!response.ok) {
+          this.clearTimeout();
           this.onError(response.status, response.statusText);
           return;
         }
@@ -98,6 +104,9 @@ export default class CustomLoader implements Loader<LoaderContext> {
           responseData = await response.arrayBuffer();
         }
 
+        if(generation!==this.generation || this.stats.aborted)return;
+        this.clearTimeout();
+        this.stats.loading.end=performance.now();
         this.stats.loaded =
           typeof responseData === 'string' ? responseData.length : responseData.byteLength;
         this.stats.total = this.stats.loaded;
@@ -112,6 +121,7 @@ export default class CustomLoader implements Loader<LoaderContext> {
         }
       })
       .catch((error) => {
+        if(generation!==this.generation)return;
         this.clearTimeout();
         // 已主动中断时不触发错误回调（abort 方法中已处理或已由超时处理）
         if (this.stats.aborted) return;

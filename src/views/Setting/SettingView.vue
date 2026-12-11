@@ -159,6 +159,7 @@
                 </NSpace>
               </NRadioGroup>
             </NFormItem>
+            <NFormItem label="默认视频画质"><NRadioGroup v-model:value="settingStore.videoPlayerSetting.defaultQuality"><NSpace><NRadio :value="0">最高</NRadio><NRadio :value="4">1080P</NRadio><NRadio :value="5">4K</NRadio><NRadio :value="100">原画</NRadio></NSpace></NRadioGroup></NFormItem>
             <NFormItem label="是否自动播放" path="videoPlayerSetting.autoPlay">
               <NSwitch v-model:value="settingStore.videoPlayerSetting.autoPlay" />
             </NFormItem>

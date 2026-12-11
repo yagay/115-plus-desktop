@@ -12,13 +12,14 @@
           </NButton>
         </div>
       </template>
-      <NEl tag="div" class="h-full">
+      <NEl tag="div" class="h-full flex flex-col">
+        <div class="p-2 flex gap-2"><NInput v-model:value="keyword" clearable placeholder="搜索播放列表"/><NSelect v-model:value="sortMode" :options="sortOptions" class="w-28!"/></div>
         <NVirtualList
           ref="virtualListRef"
-          :items="videoList"
+          :items="visibleVideos"
           :item-size="42"
           key-field="pc"
-          class="h-full"
+          class="flex-1 min-h-0"
         >
           <template #default="{ item }: { item: MyFile }">
             <div
@@ -60,17 +61,28 @@
     default: '',
   });
 
-  defineProps<{
+  const props=defineProps<{
     videoList: MyFile[];
   }>();
 
+  const keyword=ref('');
+  const sortMode=ref('original');
+  const sortOptions=[{label:'原顺序',value:'original'},{label:'名称',value:'name'},{label:'大小',value:'size'},{label:'时长',value:'duration'}];
+  const visibleVideos=computed(()=>{
+    const items=props.videoList.filter(item=>item.fn.toLowerCase().includes(keyword.value.trim().toLowerCase()));
+    if(sortMode.value==='name')items.sort((a,b)=>a.fn.localeCompare(b.fn,undefined,{numeric:true}));
+    if(sortMode.value==='size')items.sort((a,b)=>Number(b.fs)-Number(a.fs));
+    if(sortMode.value==='duration')items.sort((a,b)=>Number(b.play_long)-Number(a.play_long));
+    return items;
+  });
   const virtualListRef = ref<VirtualListInst | null>(null);
 
   const handleSelect = (pc: string) => {
     pickCode.value = pc;
   };
 
-  const scrollToCurrent = () => {
+  const scrollToCurrent = async () => {
+    if(!visibleVideos.value.some(item=>item.pc===pickCode.value)){keyword.value='';await nextTick();}
     virtualListRef.value?.scrollTo({ key: pickCode.value, behavior: 'smooth' });
   };
 

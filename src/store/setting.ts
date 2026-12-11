@@ -31,6 +31,7 @@ export const useSettingStore = defineStore(
     const videoPlayerSetting = ref({
       defaultVolume: 1,
       defaultRate: 1,
+      defaultQuality: 0,
       autoPlay: true,
       isHistory: true,
     });

@@ -74,9 +74,10 @@
   const { uploadFiles: uploadFilesToCloud, uploadFolder: uploadFolderToCloud } = useUploadManager();
 
   const selectFile = ref<MyFile | null>(null);
+  const selectedPlaylist=shallowRef<MyFile[]|null>(null);
 
   const unlisten = listen('get-video-list', () => {
-    emit('set-video-list', selectFile.value);
+    if(selectFile.value)emit('set-video-list', {file:selectFile.value,playlist:selectedPlaylist.value});
   });
 
   // ============ 拖拽上传 ============
@@ -136,10 +137,12 @@
   const handleOpenFile = async (file: MyFile) => {
     selectFile.value = file;
     if (file.isv) {
+      const filtered=explorerRef.value?.getFilteredItems();
+      selectedPlaylist.value=filtered?.filter(item=>item.isv && item.pc)||null;
       try {
         const existingWindow = await WebviewWindow.getByLabel('video-player');
         if (existingWindow) {
-          emit('set-video-list', file);
+          emit('set-video-list', {file,playlist:selectedPlaylist.value});
           await existingWindow.setFocus();
         } else {
           const videoPlayerWindow = new WebviewWindow('video-player', {
