@@ -41,11 +41,12 @@
       @toggle-favorites="toggleFavoritesPanel"
     />
 
-    <ExplorerFilter v-if="props.enableFilter" v-model:show="filterOpen" :model-value="filterConfig" :loading="loading" @apply="applyFilter" />
+    <ExplorerFilter v-if="props.enableFilter && !props.onlyFolder" v-model:show="filterOpen" :model-value="filterConfig" :loading="loading" @apply="applyFilter" />
     <div v-if="localMode" class="flex items-center flex-wrap gap-2 px-3 py-1 border-b border-(--border-color)">
       <NTag v-for="s in filterSummary(filterConfig)" :key="s" size="small">{{ s }}</NTag>
       <NButton size="tiny" quaternary @click="applyFilter(emptyFilter())">清除全部</NButton>
       <NText v-if="filterScanning" depth="3">已扫描 {{ scanCount }} 项 / {{ scanFolders }} 个目录</NText>
+      <NText v-else-if="filterResultCount!==null" depth="3">匹配 {{ filterResultCount }} / {{ filterSourceCount }} 项</NText>
       <NButton v-if="filterScanning" size="tiny" @click="cancelFilterScan">停止扫描</NButton>
       <NText v-if="filterNotice" type="warning">{{ filterNotice }}</NText>
       <NButton v-if="filterNotice && !filterScanning" size="tiny" @click="() => getFileList()">重新扫描</NButton>
@@ -71,6 +72,7 @@
     <div class="flex flex-1 overflow-hidden min-h-0">
       <ExplorerView
         :items="filteredItems"
+        :empty-description="localMode ? (filterNotice || '没有符合筛选条件的文件') : '当前文件夹为空'"
         :view-mode="viewMode"
         :loading="loading"
         :selected-items="selectedItems"
@@ -157,7 +159,8 @@
 
 <script setup lang="ts">
   import ExplorerFilter from './components/ExplorerFilter/ExplorerFilter.vue';
-  import { emptyFilter, activeFilterCount, filterSummary, matchesFile, sortFiltered, seededShuffle, type FileFilter } from './fileFilter';
+  import { recordDiagnostic } from '@/utils/diagnostics';
+  import { emptyFilter, normalizeFilter, activeFilterCount, filterSummary, matchesFile, sortFiltered, seededShuffle, type FileFilter } from './fileFilter';
   import type { PaginationProps } from 'naive-ui';
   import { fileDetail, fileList, fileSearch, deleteFile } from '@/api/file';
   import type {
@@ -258,30 +261,30 @@
   const sortConfig = defineModel<SortConfig>('sortConfig', {
     default: () => ({ field: 'user_utime', direction: 'desc' }),
   });
-  const filterConfig = defineModel<FileFilter>('filterConfig', { default: emptyFilter });
+  const persistedFilter = defineModel<FileFilter>('filterConfig', { default: emptyFilter });
+  // defineModel is controlled by the parent: updates are reflected on the next render.
+  // Commit synchronously to a local ref before computing scan mode or cache keys.
+  const filterConfig = ref<FileFilter>(normalizeFilter(persistedFilter.value));
   const filterOpen = ref(false);
   const filterCount = computed(() => props.enableFilter && !props.onlyFolder ? activeFilterCount(filterConfig.value) : 0);
   const filterScanning = ref(false);
   const scanCount = ref(0);
   const scanFolders = ref(0);
   const filterNotice = ref('');
+  const filterResultCount=ref<number|null>(null);
+  const filterSourceCount=ref<number|null>(null);
   const filteredCache = shallowRef<MyFile[] | null>(null);
   // 完整目录快照与筛选结果分离，修改条件不重复扫描。仅缓存当前会话，限量及过期保护。
   const directoryCache = new Map<string, {items: MyFile[]; path: Path[]; sort: SortConfig; at: number}>();
-  const serverType = computed(() => {
-    const f=filterConfig.value;
-    if(f.recursive || f.keepFolders || f.kinds.length!==1 || randomSort.value)return undefined;
-    const map:Partial<Record<string,number>>={document:1,image:2,audio:3,video:4,archive:5,app:6,book:7};
-    return map[f.kinds[0]!];
-  });
   const randomSort=ref(false);
   let shuffleSeed=Date.now();
   const localMode=computed(()=>!!filterCount.value || randomSort.value);
-  const cacheKey = () => JSON.stringify([userStore.userInfo?.user_id, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder, serverType.value ?? 0]);
+  const cacheKey = () => JSON.stringify([userStore.userInfo?.user_id, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder]);
   let activeListRequest: ReturnType<typeof fileList> | null = null;
   function cancelListRequest() {
-    activeListRequest?.abort();
-    activeListRequest = null;
+    const previous=activeListRequest;
+    activeListRequest=null;
+    try { previous?.abort(); } catch { /* old result is also guarded by requestVersion */ }
   }
   async function requestList(query: FileListRequestParams) {
     const method = fileList(query);
@@ -291,11 +294,15 @@
   }
   function applySnapshot(items: MyFile[]) {
     const config = filterConfig.value;
+    filterSourceCount.value=items.length;
     const matches = items.filter(item => matchesFile(item, config) ||
       (config.keepFolders && !config.recursive && !config.kinds.includes('folder') && String(item.fc) === '0'));
     filteredCache.value = randomSort.value ? seededShuffle(matches,shuffleSeed) : settingStore.generalSetting.customOrder !== 0
       ? sortFiltered(matches,sortConfig.value.field,sortConfig.value.direction==='asc',settingStore.generalSetting.customOrder!==2)
       : matches;
+    filterResultCount.value=matches.length;
+    recordDiagnostic('filter_source_count',items.length);
+    recordDiagnostic('filter_result_count',matches.length);
     showFilteredPage();
   }
   let requestVersion = 0;
@@ -414,6 +421,13 @@
   // ============ 计算属性 ============
 
   const filteredItems = computed(() => data.value);
+  // External persisted configuration changes (e.g. hydration) must refresh the active view.
+  watch(persistedFilter,(value)=>{
+    const next=normalizeFilter(value);
+    if(JSON.stringify(next)===JSON.stringify(filterConfig.value))return;
+    filterConfig.value=next;
+    if(props.enableFilter && !props.onlyFolder){pagination.page=1;void getFileList(true);}
+  },{deep:true});
 
   const totalPages = computed(() =>
     Math.max(1, Math.ceil((pagination.itemCount || 0) / (pagination.pageSize || 50))),
@@ -445,6 +459,7 @@
   function cancelFilterScan() {
     requestVersion++;
     cancelListRequest();
+    recordDiagnostic('filter_cancel',scanCount.value);
     filterScanning.value = false;
     loading.value = false;
     filterNotice.value = '已停止扫描，结果未完成；可重新扫描或清除筛选。';
@@ -457,7 +472,11 @@
   function toggleRandomSort(){randomSort.value=!randomSort.value;shuffleSeed=Date.now();pagination.page=1;void getFileList(true);}
   function reshuffle(){shuffleSeed=Date.now();if(filteredCache.value){filteredCache.value=seededShuffle(filteredCache.value,shuffleSeed);pagination.page=1;showFilteredPage();}}
   function applyFilter(value: FileFilter) {
-    filterConfig.value = { ...value };
+    const next=normalizeFilter(value);
+    filterConfig.value=next;
+    persistedFilter.value=normalizeFilter(next);
+    recordDiagnostic('filter_apply',activeFilterCount(next));
+    if(isSearching.value)exitSearchMode();
     pagination.page = 1;
     clearSelection();
     contextMenuState.value = { visible:false,x:0,y:0,targetItem:null };
@@ -472,7 +491,10 @@
     const matched = new Map<string, MyFile>();
     const key = cacheKey();
     const batchSize = 1000;
-    const query:FileListRequestParams = { ...params, offset: 0, limit: batchSize, cur:1, ...(serverType.value ? {type:serverType.value,show_dir:0} : {}) };
+    // Never narrow the source by unverified server-side filters. Use a complete directory snapshot.
+    const query:FileListRequestParams = { ...params, offset:0,limit:batchSize,cur:1,show_dir:1,nf:0 };
+    delete query.type; delete query.suffix; delete query.star;
+    recordDiagnostic('filter_scan_start',activeFilterCount(config));
     filterScanning.value = true;
     scanCount.value = 0;
     scanFolders.value = 0;
@@ -490,9 +512,10 @@
           if (version !== requestVersion) return;
           const response = await requestList({ ...query, cid: folder, offset });
           if (version !== requestVersion) return;
-          if (!Array.isArray(response.data)) throw new Error('文件列表响应异常');
+          if (!Array.isArray(response.data) || !Number.isFinite(Number(response.count)) || Number(response.count)<0) throw new Error('文件列表响应异常');
+          recordDiagnostic('filter_page_count',response.data.length);
           if (folder === rootCid && offset === 0) {
-            path.value = response.path.map(item => ({...item,cid:normalizeCid(item.cid)}));
+            path.value = (response.path||[]).map(item => ({...item,cid:normalizeCid(item.cid)}));
             if (settingStore.generalSetting.customOrder === 0) {
               sortConfig.value = {field:response.order,direction:response.is_asc === 1 ? 'asc':'desc'};
             }
@@ -523,7 +546,8 @@
       applySnapshot(items);
     } catch (error) {
       if (version !== requestVersion) return;
-      console.error('文件筛选失败',error);
+      recordDiagnostic('filter_error',scanCount.value);
+      console.warn('文件筛选扫描未完成');
       filterNotice.value = '扫描未完成，未显示不完整结果；请重新扫描。';
       message.error('文件筛选失败');
     } finally {
@@ -545,6 +569,7 @@
     loading.value = true;
     filterScanning.value = false;
     filterNotice.value = '';
+    filterSourceCount.value=null;filterResultCount.value=null;
     filteredCache.value = null;
     clearSelection();
     contextMenuState.value = { visible:false,x:0,y:0,targetItem:null };
@@ -553,8 +578,9 @@
       if (reuseCache && cached && Date.now()-cached.at < 120000) {
         path.value = cached.path;
         if (settingStore.generalSetting.customOrder === 0) sortConfig.value = cached.sort;
-        applySnapshot(cached.items);
-        loading.value = false;
+        recordDiagnostic('filter_cache_hit',cached.items.length);
+        try {applySnapshot(cached.items);} catch {recordDiagnostic('filter_error');filterNotice.value='缓存筛选失败，请重新扫描';data.value=[];pagination.itemCount=0;}
+        finally {loading.value=false;}
         return;
       }
       await scanFilteredDirectory(version);
@@ -576,7 +602,7 @@
       }
       clearSelection();
     } catch (error) {
-      if (version === requestVersion) { data.value=[]; pagination.itemCount=0; message.error('文件列表加载失败，请刷新重试'); }
+      if (version === requestVersion) { recordDiagnostic('directory_load_error');data.value=[]; pagination.itemCount=0; message.error('文件列表加载失败，请刷新重试'); }
     } finally {
       if (version === requestVersion) loading.value = false;
     }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyFilter, matchesFile, seededShuffle, activeFilterCount } from '../src/components/FileExplorer/fileFilter.ts';
+import { emptyFilter, normalizeFilter, matchesFile, seededShuffle, activeFilterCount } from '../src/components/FileExplorer/fileFilter.ts';
 const video={fid:'1',fc:'1',fn:'Example.MP4',ico:'mp4',fs:2*1024**3,isv:1,def:4,def2:4,play_long:120,ism:'0',fl:[]};
 test('size boundaries and combination',()=>{
   const filter={...emptyFilter(),kinds:['video'],minSize:2,maxSize:2,include:'example',suffixes:'MP4'};
@@ -16,3 +16,13 @@ test('shuffle is repeatable and preserves items',()=>{
   assert.deepEqual(items,[1,2,3,4,5]);
 });
 test('empty filter does not activate scan',()=>assert.equal(activeFilterCount(emptyFilter()),0));
+
+test('persisted filter normalization and independent snapshots',()=>{
+ const old=normalizeFilter({kinds:['video'],minSize:'2',qualities:[4]});
+ assert.equal(old.minSize,2);assert.equal(activeFilterCount(old),3);
+ const next=normalizeFilter({...old,kinds:['folder']});
+ assert.deepEqual(old.kinds,['video']);assert.deepEqual(next.kinds,['folder']);
+ assert.equal(activeFilterCount(normalizeFilter(undefined)),0);
+ assert.equal(matchesFile({...video,fs:'2147483648'},normalizeFilter({minSize:2,maxSize:2})),true);
+ assert.equal(matchesFile({...video,fl:null},normalizeFilter({label:'test'})),false);
+});

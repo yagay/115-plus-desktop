@@ -1,11 +1,11 @@
 <script setup lang="ts">
-  import { emptyFilter, kindOptions, filterSummary, type FileFilter } from '../../fileFilter';
+  import { emptyFilter, normalizeFilter, kindOptions, filterSummary, type FileFilter } from '../../fileFilter';
   const props = defineProps<{ modelValue: FileFilter; show: boolean; loading: boolean }>();
   const emit = defineEmits<{ 'update:show': [boolean]; apply: [FileFilter] }>();
   const draft = ref<FileFilter>(emptyFilter());
   const message = useMessage();
   watch(() => props.show, (show) => {
-    if (show) draft.value = { ...emptyFilter(), ...props.modelValue, kinds: [...props.modelValue.kinds], qualities: [...props.modelValue.qualities] };
+    if (show) draft.value = normalizeFilter(props.modelValue);
   }, { immediate: true });
   const qualityOptions = [
     {label:'标清',value:1},{label:'高清',value:2},{label:'超清',value:3},
@@ -14,7 +14,7 @@
   const units = [{label:'MB',value:'MB'},{label:'GB',value:'GB'}];
   const stars = [{label:'全部',value:'all'},{label:'已星标',value:'yes'},{label:'未星标',value:'no'}];
   function apply() {
-    const f = draft.value;
+    const f = normalizeFilter(draft.value);
     const validRange = (a: number|null,b: number|null) => (a===null || Number.isFinite(a) && a>=0) && (b===null || Number.isFinite(b) && b>=0) && (a===null || b===null || a<=b);
     if (!validRange(f.minSize,f.maxSize) || !validRange(f.minMinutes,f.maxMinutes) ||
       (f.uploadedFrom && f.uploadedTo && f.uploadedFrom>f.uploadedTo) ||
@@ -22,7 +22,7 @@
       message.warning('请检查筛选范围，最小值不能大于最大值。');
       return;
     }
-    emit('apply', { ...f, kinds:[...f.kinds], qualities:[...f.qualities] });
+    emit('apply', f);
     emit('update:show',false);
   }
 </script>

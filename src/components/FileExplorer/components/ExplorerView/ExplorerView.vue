@@ -4,6 +4,7 @@
 
   defineProps<{
     items: MyFile[];
+    emptyDescription?: string;
     viewMode: ViewMode;
     loading: boolean;
     selectedItems: Set<string>;
@@ -65,7 +66,7 @@
     <!-- 空状态 -->
     <NEmpty
       v-if="!loading && items.length === 0"
-      description="当前文件夹为空"
+      :description="emptyDescription || '当前文件夹为空'"
       class="flex-1 flex justify-center items-center"
     />
 
