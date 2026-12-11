@@ -13,7 +13,7 @@
         </div>
       </template>
       <NEl tag="div" class="h-full flex flex-col">
-        <div class="p-2 flex gap-2"><NInput v-model:value="keyword" clearable placeholder="搜索播放列表"/><NSelect v-model:value="sortMode" :options="sortOptions" class="w-28!"/></div>
+        <div class="p-2 flex gap-2"><NInput v-model:value="keyword" clearable placeholder="搜索播放列表"/><NSelect v-model:value="sortMode" :options="sortOptions" class="w-28!"/><NButton size="small" @click="emit('reorder',visibleVideos)">应用播放顺序</NButton></div>
         <NVirtualList
           ref="virtualListRef"
           :items="visibleVideos"
@@ -61,6 +61,7 @@
     default: '',
   });
 
+  const emit=defineEmits<{'reorder':[MyFile[]]}>();
   const props=defineProps<{
     videoList: MyFile[];
   }>();

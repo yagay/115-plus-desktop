@@ -216,6 +216,8 @@
   };
 
   let searchVersion=0;
+  let committedSearch:FileSearchRequestParams|null=null;
+  let nextOffset=0;
   let activeSearch: ReturnType<typeof fileSearch> | null=null;
   onBeforeUnmount(()=>{searchVersion++;activeSearch?.abort();});
   const handleSearch = async () => {
@@ -228,6 +230,7 @@
     data.value = [];
     count.value=0;
     searchParams.offset = 0;
+    committedSearch={...searchParams};nextOffset=0;
     getList();
   };
 
@@ -235,12 +238,14 @@
     const version = searchVersion;
     try {
       loading.value = true;
-      const method = fileSearch({...searchParams});
+      if(!committedSearch)return;
+      const method = fileSearch({...committedSearch,offset:nextOffset});
       activeSearch=method;
       const res = await method;
       if(version!==searchVersion) return;
       data.value = [...new Map([...data.value,...res.data].map(item=>[item.file_id,item])).values()];
-      count.value = res.count;
+      nextOffset+=res.data.length;
+      count.value = res.data.length ? res.count : data.value.length;
     } catch (error) {
       if(version===searchVersion) message.error('搜索失败，请重试');
     } finally {
@@ -251,16 +256,16 @@
   const handleScroll = (e: Event) => {
     const target = e.target as HTMLDivElement;
     if (target.scrollTop + target.clientHeight >= target.scrollHeight) {
-      if (loading.value || count.value <= data.value.length) return;
+      if (loading.value || count.value <= nextOffset || !committedSearch) return;
       if (searchParams.offset !== undefined) {
-        searchParams.offset = data.value.length;
+        searchParams.offset = nextOffset;
         getList();
       }
     }
   };
 
   const handleClear = () => {
-    searchVersion++; activeSearch?.abort(); loading.value=false;
+    searchVersion++; activeSearch?.abort(); loading.value=false;committedSearch=null;nextOffset=0;
     searchParams.search_value = '';
     searchParams.type = 0;
     searchParams.offset = 0;

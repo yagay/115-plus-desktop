@@ -58,6 +58,7 @@
           </div>
         </AnimatePresence>
         <div v-if="showInfo" class="absolute top-12 left-4 z-20 text-xs text-white bg-black/60 px-2 py-1 rounded pointer-events-none">{{ videoInfo }} · {{ playbackOrder }}<span v-if="loopA!==null && loopB!==null"> · A-B {{ Math.floor(loopA) }}–{{ Math.floor(loopB) }}s</span></div>
+        <NButton v-if="miniMode" class="absolute top-4 left-4 z-30" size="tiny" @click="toggleMiniMode">恢复窗口</NButton>
         <NButton v-if="locked" class="absolute top-4 right-4 z-30" size="small" @click="locked=false">解除锁定</NButton>
         <!-- 居中提示 -->
         <CenterIndicator ref="centerIndicatorRef" />
@@ -123,6 +124,7 @@
       v-model:pick-code="pickCode"
       :video-list
       @update:pick-code="handleChangeVideo"
+      @reorder="reorderPlaylist"
     />
   </div>
 </template>
@@ -130,6 +132,7 @@
 <script setup lang="ts">
   import Hls from 'hls.js';
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+  import { LogicalSize, PhysicalSize } from '@tauri-apps/api/dpi';
   import { emit, listen } from '@tauri-apps/api/event';
   import type { MyFile } from '@/api/types/file';
   import { saveVideoHistory, videoHistory, videoPlayUrl, videoSubtitle } from '@/api/video';
@@ -186,6 +189,11 @@
   let playlistVersion=0;
   let activePickCode='';
   let loadingSource=false;
+  let sourceRefreshAttempted=false;
+  let miniSize:PhysicalSize|null=null;
+  const miniMode=ref(false);
+  const prefetched=new Map<string,{at:number;urls:VideoURL[]}>();
+  let prefetching='';
   let savedAt=0;
   let lastSaved=-1;
   const fitMode=ref<'contain'|'cover'|'fill'|'none'>('contain');
@@ -204,6 +212,7 @@
     {label:'顺序播放',key:'sequence'},{label:'列表循环',key:'loop'},{label:'单集循环',key:'single'},{label:'随机播放',key:'random'},
     {label:'设置 A 点',key:'a'},{label:'设置 B 点',key:'b'},{label:'取消 A-B 循环',key:'clearAB'},
     {label:alwaysOnTop.value?'取消置顶':'窗口置顶',key:'top'},
+    {label:miniMode.value?'恢复窗口':'迷你播放器',key:'mini'},
     {label:showInfo.value?'隐藏播放信息':'播放信息',key:'info'},
     {label:'自定义倍速',key:'speed'}, {label:'锁定手势',key:'lock'},
   ]);
@@ -321,17 +330,9 @@
 
     // 监听 Tauri 窗口关闭事件，确保资源正确清理
     unlistenCloseRequested = await appWindow.onCloseRequested(async () => {
-      // 保存当前播放进度
-      if (file.value && settingStore.videoPlayerSetting.isHistory && currentTime.value > 0) {
-        try {
-          await saveVideoHistory({
-            pick_code: file.value.pc,
-            time: Math.floor(currentTime.value),
-          });
-        } catch {
-          // 窗口关闭时请求可能失败，忽略
-        }
-      }
+      await saveProgress(true);
+      playbackVersion++; playlistVersion++;
+      pauseHistorySave();
       gestures.cancel();
       destroyHls();
     });
@@ -377,6 +378,7 @@
     pauseHistorySave();
     const version=++playbackVersion;
     loadingSource=true;
+    sourceRefreshAttempted=false;
     activePickCode='';
     file.value=next;
     pickCode.value=next.pc;
@@ -390,11 +392,12 @@
     const history=settingStore.videoPlayerSetting.isHistory ? videoHistory({pick_code:pc}).send().catch(()=>null) : Promise.resolve(null);
     const subtitles=videoSubtitle({pick_code:pc}).send().catch(()=>null);
     try {
-      const result=await videoPlayUrl({pick_code:pc});
+      const cached=prefetched.get(pc);prefetched.delete(pc);
+      const urls=cached && Date.now()-cached.at<90000 ? cached.urls : (await videoPlayUrl({pick_code:pc})).data.video_url;
       const h=await history;
       if(version!==playbackVersion)return;
       historyTime.value=h?.data.time||0;
-      videoUrlList.value=result.data.video_url||[];
+      videoUrlList.value=urls||[];
       resolutions.value=videoUrlList.value.map(item=>({label:item.title,value:item.definition_n}));
       if(!videoUrlList.value.length)throw new Error('无可用的视频源');
       const highest=videoUrlList.value.reduce((x,y)=>x.definition_n>y.definition_n?x:y);
@@ -448,6 +451,7 @@
     () => { void saveProgress(); },10000,{immediate:false});
   watch(playing,(val)=>{if(val)resumeHistorySave();else {pauseHistorySave();void saveProgress(true);}});
   watch(currentTime,(time)=>{
+    if(settingStore.videoPlayerSetting.preloadNext && !loadingSource && playing.value && Number.isFinite(duration.value) && duration.value>0 && time/duration.value>0.75 && playbackOrder.value!=='random' && playbackOrder.value!=='single') void prefetchNext();
     if(loopA.value!==null && loopB.value!==null && time>=loopB.value && !seeking.value && !loadingSource) seek(loopA.value);
   });
 
@@ -485,6 +489,31 @@
       if(version===playlistVersion){if(!items.has(selected.pc))items.set(selected.pc,selected);videoList.value=[...items.values()];}
     }catch{if(version===playlistVersion)message.warning('视频列表未完整加载');}
   };
+
+  async function prefetchNext(){
+    const next=videoList.value[currentVideoIndex.value+1];
+    if(!next?.pc||prefetching===next.pc||prefetched.has(next.pc))return;
+    const pc=next.pc;prefetching=pc;
+    try{const res=await videoPlayUrl({pick_code:pc});if(res.data.video_url?.length){prefetched.clear();prefetched.set(pc,{at:Date.now(),urls:res.data.video_url});}}
+    catch{/* optional preloading must never block current playback */}
+    finally{if(prefetching===pc)prefetching='';}
+  }
+  async function refreshPlaybackSource(instance:Hls,version:number){
+    const pc=activePickCode;
+    if(!pc||sourceRefreshAttempted||hls!==instance||version!==playbackVersion){loadingSource=false;waiting.value=false;message.error('视频网络恢复失败，请重新选择视频');return;}
+    sourceRefreshAttempted=true;
+    const time=currentTime.value,wasPlaying=playing.value;
+    try{
+      const res=await videoPlayUrl({pick_code:pc});
+      if(hls!==instance||version!==playbackVersion)return;
+      const urls=res.data.video_url||[];
+      if(!urls.length)throw new Error('no source');
+      const selected=urls.find(item=>item.definition_n===currentResolution.value)||urls.reduce((x,y)=>x.definition_n>y.definition_n?x:y);
+      videoUrlList.value=urls;resolutions.value=urls.map(item=>({label:item.title,value:item.definition_n}));
+      currentResolution.value=selected.definition_n;
+      loadVideo(selected.url,time,wasPlaying);
+    }catch{if(version===playbackVersion && hls===instance){loadingSource=false;waiting.value=false;message.error('播放地址刷新失败');}}
+  }
 
   // 加载视频
   const loadVideo = (url: string, seekTime?: number, shouldPlay=playing.value) => {
@@ -567,8 +596,7 @@
             );
             instance.startLoad();
           } else {
-            message.error('网络错误，重试次数已用尽，请检查网络连接');
-            waiting.value = false; loadingSource=false;
+            void refreshPlaybackSource(instance,version);
           }
           break;
         case Hls.ErrorTypes.MEDIA_ERROR:
@@ -608,7 +636,7 @@
   };
 
   const handleMouseMove = (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse' || gestures.active.value || event.buttons || locked.value) return;
+    if (event.pointerType !== 'mouse' || gestures.active.value || event.buttons || locked.value || speedDialog.value) return;
     if(manualHidden.value){ if(Math.hypot(event.movementX,event.movementY)<12)return; manualHidden.value=false; }
     showControls();
     hideControlsDelayed();
@@ -730,7 +758,7 @@
   const changeResolution=(value:number)=>{
     gestures.cancel();
     const resolution=videoUrlList.value.find(res=>res.definition_n===value);
-    if(resolution)loadVideo(resolution.url,currentTime.value,playing.value);
+    if(resolution){sourceRefreshAttempted=false;loadVideo(resolution.url,currentTime.value,playing.value);}
   };
 
   // 切换播放速度
@@ -793,6 +821,7 @@
   watch(() => [gestureSettings.value.mouse, gestureSettings.value.touch], () => gestures.cancel());
   watch(() => file.value?.pc, () => gestures.cancel(), {flush:'sync'});
 
+  function reorderPlaylist(items:MyFile[]){const current=file.value;const list=[...items];if(current&&!list.some(item=>item.pc===current.pc))list.unshift(current);videoList.value=list;playlistVersion++;}
   const handleNextVideo=async()=>{
     if(!hasNextVideo.value)return;
     let index=currentVideoIndex.value+1;
@@ -811,6 +840,22 @@
     const index=currentVideoIndex.value>0?currentVideoIndex.value-1:videoList.value.length-1;
     const next=videoList.value[index];if(next)await switchVideo(next);
   };
+  async function toggleMiniMode(){
+    if(isFullscreen.value){message.warning('请先退出全屏');return;}
+    try{
+      if(!miniMode.value){
+        miniSize=await appWindow.innerSize();
+        await appWindow.setMinSize(new LogicalSize(360,220));
+        await appWindow.setSize(new LogicalSize(540,330));
+        await appWindow.setAlwaysOnTop(true);alwaysOnTop.value=true;miniMode.value=true;
+        controlsVisible.value=false;
+      }else{
+        await appWindow.setMinSize(new LogicalSize(1280,720));
+        if(miniSize)await appWindow.setSize(miniSize);else await appWindow.setSize(new LogicalSize(1280,720));
+        miniMode.value=false;showControls();
+      }
+    }catch{message.warning('迷你窗口切换失败');}
+  }
   function applyCustomSpeed(){const value=customSpeed.value;if(value===null||!Number.isFinite(value)||value<0.25||value>5){message.warning('无效倍速');return false;}changePlaybackSpeed(value);return true;}
   function handleMore(key:string) {
     switch(key){
@@ -820,6 +865,7 @@
       case 'b':if(loopA.value!==null && currentTime.value>loopA.value+0.5){loopB.value=currentTime.value;message.success('A-B 循环已开启');}else message.warning('请先设置早于 B 点的 A 点');break;
       case 'clearAB':loopA.value=null;loopB.value=null;break;
       case 'top':void appWindow.setAlwaysOnTop(!alwaysOnTop.value).then(()=>{alwaysOnTop.value=!alwaysOnTop.value;}).catch(()=>message.warning('窗口置顶失败'));break;
+      case 'mini':void toggleMiniMode();break;
       case 'info':showInfo.value=!showInfo.value;break;
       case 'lock':gestures.cancel();locked.value=true;controlsVisible.value=false;break;
       case 'speed':customSpeed.value=rate.value;speedDialog.value=true;break;

@@ -42,7 +42,7 @@
     />
 
     <ExplorerFilter v-if="props.enableFilter" v-model:show="filterOpen" :model-value="filterConfig" :loading="loading" @apply="applyFilter" />
-    <div v-if="filterCount" class="flex items-center flex-wrap gap-2 px-3 py-1 border-b border-(--border-color)">
+    <div v-if="localMode" class="flex items-center flex-wrap gap-2 px-3 py-1 border-b border-(--border-color)">
       <NTag v-for="s in filterSummary(filterConfig)" :key="s" size="small">{{ s }}</NTag>
       <NButton size="tiny" quaternary @click="applyFilter(emptyFilter())">清除全部</NButton>
       <NText v-if="filterScanning" depth="3">已扫描 {{ scanCount }} 项 / {{ scanFolders }} 个目录</NText>
@@ -52,7 +52,9 @@
     </div>
 
     <div v-if="props.enableFilter && !isSearching" class="flex items-center flex-wrap gap-2 px-3 py-1 border-b border-(--border-color)">
-      <NButton size="tiny" quaternary @click="indexOpen=!indexOpen">本地索引</NButton>
+      <NButton size="tiny" quaternary @click="indexOpen=!indexOpen; if(indexOpen)readIndex()">本地索引</NButton>
+      <NButton size="tiny" :type="randomSort?'primary':'default'" :disabled="loading" @click="toggleRandomSort">{{ randomSort ? '恢复排序' : '随机排序' }}</NButton>
+      <NButton v-if="randomSort" size="tiny" :disabled="loading" @click="reshuffle">重新随机</NButton>
       <NText depth="3" v-if="filteredCache">筛选结果：{{ filteredCache.filter(f=>String(f.fc)==='0').length }} 个文件夹 / {{ filteredCache.filter(f=>String(f.fc)!=='0').length }} 个文件</NText>
       <template v-if="indexOpen">
         <NCheckbox v-model:checked="indexRecursive" :disabled="indexBusy">包含子目录</NCheckbox>
@@ -155,7 +157,7 @@
 
 <script setup lang="ts">
   import ExplorerFilter from './components/ExplorerFilter/ExplorerFilter.vue';
-  import { emptyFilter, activeFilterCount, filterSummary, matchesFile, sortFiltered, type FileFilter } from './fileFilter';
+  import { emptyFilter, activeFilterCount, filterSummary, matchesFile, sortFiltered, seededShuffle, type FileFilter } from './fileFilter';
   import type { PaginationProps } from 'naive-ui';
   import { fileDetail, fileList, fileSearch, deleteFile } from '@/api/file';
   import type {
@@ -266,7 +268,16 @@
   const filteredCache = shallowRef<MyFile[] | null>(null);
   // 完整目录快照与筛选结果分离，修改条件不重复扫描。仅缓存当前会话，限量及过期保护。
   const directoryCache = new Map<string, {items: MyFile[]; path: Path[]; sort: SortConfig; at: number}>();
-  const cacheKey = () => JSON.stringify([userStore.userInfo?.user_id, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder]);
+  const serverType = computed(() => {
+    const f=filterConfig.value;
+    if(f.recursive || f.keepFolders || f.kinds.length!==1 || randomSort.value)return undefined;
+    const map:Partial<Record<string,number>>={document:1,image:2,audio:3,video:4,archive:5,app:6,book:7};
+    return map[f.kinds[0]!];
+  });
+  const randomSort=ref(false);
+  let shuffleSeed=Date.now();
+  const localMode=computed(()=>!!filterCount.value || randomSort.value);
+  const cacheKey = () => JSON.stringify([userStore.userInfo?.user_id, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder, serverType.value ?? 0]);
   let activeListRequest: ReturnType<typeof fileList> | null = null;
   function cancelListRequest() {
     activeListRequest?.abort();
@@ -282,7 +293,7 @@
     const config = filterConfig.value;
     const matches = items.filter(item => matchesFile(item, config) ||
       (config.keepFolders && !config.recursive && !config.kinds.includes('folder') && String(item.fc) === '0'));
-    filteredCache.value = settingStore.generalSetting.customOrder !== 0
+    filteredCache.value = randomSort.value ? seededShuffle(matches,shuffleSeed) : settingStore.generalSetting.customOrder !== 0
       ? sortFiltered(matches,sortConfig.value.field,sortConfig.value.direction==='asc',settingStore.generalSetting.customOrder!==2)
       : matches;
     showFilteredPage();
@@ -443,6 +454,8 @@
     clearSelection();
   }
 
+  function toggleRandomSort(){randomSort.value=!randomSort.value;shuffleSeed=Date.now();pagination.page=1;void getFileList(true);}
+  function reshuffle(){shuffleSeed=Date.now();if(filteredCache.value){filteredCache.value=seededShuffle(filteredCache.value,shuffleSeed);pagination.page=1;showFilteredPage();}}
   function applyFilter(value: FileFilter) {
     filterConfig.value = { ...value };
     pagination.page = 1;
@@ -459,7 +472,7 @@
     const matched = new Map<string, MyFile>();
     const key = cacheKey();
     const batchSize = 1000;
-    const query = { ...params, offset: 0, limit: batchSize };
+    const query:FileListRequestParams = { ...params, offset: 0, limit: batchSize, cur:1, ...(serverType.value ? {type:serverType.value,show_dir:0} : {}) };
     filterScanning.value = true;
     scanCount.value = 0;
     scanFolders.value = 0;
@@ -535,7 +548,7 @@
     filteredCache.value = null;
     clearSelection();
     contextMenuState.value = { visible:false,x:0,y:0,targetItem:null };
-    if (filterCount.value && !isSearching.value) {
+    if (localMode.value && !isSearching.value) {
       const cached = directoryCache.get(cacheKey());
       if (reuseCache && cached && Date.now()-cached.at < 120000) {
         path.value = cached.path;
@@ -696,6 +709,7 @@
     }
     params.o = sortConfig.value.field;
     params.asc = sortConfig.value.direction === 'asc' ? 1 : 0;
+    if (randomSort.value) { randomSort.value=false; void getFileList(true); return; }
     if (filterCount.value && filteredCache.value) {
       filteredCache.value = sortFiltered(filteredCache.value,sortConfig.value.field,sortConfig.value.direction==='asc',settingStore.generalSetting.customOrder!==2);
       showFilteredPage();
@@ -759,6 +773,7 @@
   }
 
   function rangeSelect(item: MyFile, additive = false) {
+    if(loading.value)return;
     const list = filteredItems.value;
     const currentIndex = list.findIndex((i) => i.fid === item.fid);
     const anchorIndex = lastClickedId.value
@@ -886,7 +901,7 @@
 
   const handlePageChange = (page: number) => {
     pagination.page = page;
-    if (filterCount.value && !isSearching.value) {
+    if (localMode.value && !isSearching.value) {
       showFilteredPage();
       return;
     }
@@ -901,7 +916,7 @@
     pagination.pageSize = size;
     params.limit = size;
     pagination.page = 1;
-    if (filterCount.value && !isSearching.value) {
+    if (localMode.value && !isSearching.value) {
       showFilteredPage();
       return;
     }
@@ -1124,8 +1139,9 @@
   /** 目录切换入口：cid 兼容数字（接口根目录为 0）与空值，统一按字符串处理。 */
   function navigate(cid?: string | number) {
     if (cid !== undefined && cid !== null) {
+      exitSearchMode();
       params.cid = normalizeCid(cid);
-      pagination.page = filterCount.value ? 1 : forderTemp.value.get(params.cid) || 1;
+      pagination.page = localMode.value ? 1 : forderTemp.value.get(params.cid) || 1;
     }
     getFileList(true);
   }
@@ -1138,6 +1154,6 @@
     return data.value;
   }
 
-  function getFilteredItems(): MyFile[] | null { return filterCount.value ? filteredCache.value : null; }
+  function getFilteredItems(): MyFile[] | null { return localMode.value ? filteredCache.value : null; }
   defineExpose({ navigate, refresh, getItems, getFilteredItems });
 </script>

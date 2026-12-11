@@ -12,6 +12,7 @@
       <NInput v-model:value="keyword" clearable placeholder="搜索当前页任务" />
       <NSelect v-model:value="statusFilter" :options="statusOptions" class="w-32!" />
       <NCheckbox v-model:checked="autoRefresh">自动刷新</NCheckbox>
+      <NSelect v-model:value="sortMode" :options="sortOptions" class="w-32!" />
       <NText depth="3">当前页 {{ visibleTasks.length }} / {{ data.length }}</NText>
     </NSpace>
     <NDataTable
@@ -48,8 +49,16 @@
   const statusFilter=ref<number>(99);
   const statusOptions=[{label:'全部状态',value:99},{label:'失败',value:-1},{label:'等待',value:0},{label:'下载中',value:1},{label:'已完成',value:2}];
   const autoRefresh=ref(true);
-  const visibleTasks=computed(()=>data.value.filter(row=>(statusFilter.value===99||row.status===statusFilter.value)&&
-    (!keyword.value.trim()||[row.name,row.info_hash].some(s=>String(s||'').toLowerCase().includes(keyword.value.trim().toLowerCase())))));
+  const sortMode=ref('default');
+  const sortOptions=[{label:'默认排序',value:'default'},{label:'最新添加',value:'new'},{label:'文件大小',value:'size'},{label:'任务状态',value:'status'}];
+  const visibleTasks=computed(()=>{
+    const rows=data.value.filter(row=>(statusFilter.value===99||row.status===statusFilter.value)&&
+      (!keyword.value.trim()||[row.name,row.info_hash].some(s=>String(s||'').toLowerCase().includes(keyword.value.trim().toLowerCase()))));
+    if(sortMode.value==='new')rows.sort((a,b)=>b.add_time-a.add_time);
+    if(sortMode.value==='size')rows.sort((a,b)=>b.size-a.size);
+    if(sortMode.value==='status')rows.sort((a,b)=>a.status-b.status);
+    return rows;
+  });
   let version=0;
   let active=true;
   let timer:ReturnType<typeof setInterval>|undefined;

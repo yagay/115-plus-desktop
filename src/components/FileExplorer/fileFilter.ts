@@ -121,3 +121,10 @@ export function sortFiltered(items: MyFile[], field: SortField, asc: boolean, fo
     return asc ? cmp : -cmp;
   });
 }
+
+/** Stable within one shuffle session, independent of normal server sort. */
+export function seededShuffle<T>(items: T[], seed: number): T[] {
+  const out=[...items];let state=seed>>>0;
+  for(let i=out.length-1;i>0;i--){state=(Math.imul(state,1664525)+1013904223)>>>0;const j=Math.floor(state/4294967296*(i+1));const item=out[i]!;out[i]=out[j]!;out[j]=item;}
+  return out;
+}

@@ -32,6 +32,7 @@ export const useSettingStore = defineStore(
       defaultVolume: 1,
       defaultRate: 1,
       defaultQuality: 0,
+      preloadNext: false,
       autoPlay: true,
       isHistory: true,
     });
