@@ -165,6 +165,35 @@
             <NFormItem label="是否同步播放进度" path="videoPlayerSetting.isHistory">
               <NSwitch v-model:value="settingStore.videoPlayerSetting.isHistory" />
             </NFormItem>
+            <NDivider> 播放器手势 </NDivider>
+            <NAlert type="info" class="mb-4">
+              左右拖动预览进度，松开后跳转；左侧上下滑动调节视频画面亮度，右侧调节音量。长按临时倍速，鼠标滚轮调节音量，中键切换全屏。关闭对应设备手势后恢复单击播放、双击全屏。
+            </NAlert>
+            <NFormItem label="鼠标手势"><NSwitch v-model:value="settingStore.playerGestureSetting.mouse" /></NFormItem>
+            <NFormItem label="触屏及触控笔手势"><NSwitch v-model:value="settingStore.playerGestureSetting.touch" /></NFormItem>
+            <NFormItem label="单击行为">
+              <NRadioGroup v-model:value="settingStore.playerGestureSetting.singleTap"><NSpace>
+                <NRadio value="controls">显示／隐藏控件</NRadio><NRadio value="play">播放／暂停</NRadio><NRadio value="none">无操作</NRadio>
+              </NSpace></NRadioGroup>
+            </NFormItem>
+            <NFormItem label="双击行为">
+              <NRadioGroup v-model:value="settingStore.playerGestureSetting.doubleTap"><NSpace>
+                <NRadio value="zones">左退／中暂停／右进</NRadio><NRadio value="fullscreen">全屏</NRadio><NRadio value="play">播放／暂停</NRadio><NRadio value="none">无操作</NRadio>
+              </NSpace></NRadioGroup>
+            </NFormItem>
+            <NFormItem label="双击跳转秒数">
+              <NSlider v-model:value="settingStore.playerGestureSetting.skipSeconds" :min="5" :max="60" :step="5" />
+            </NFormItem>
+            <NFormItem label="长按倍速（0 为关闭）">
+              <NRadioGroup v-model:value="settingStore.playerGestureSetting.holdSpeed"><NSpace>
+                <NRadio :value="0">关闭</NRadio><NRadio :value="1.5">1.5×</NRadio><NRadio :value="2">2×</NRadio><NRadio :value="2.5">2.5×</NRadio><NRadio :value="3">3×</NRadio><NRadio :value="4">4×</NRadio>
+              </NSpace></NRadioGroup>
+            </NFormItem>
+            <NFormItem label="进度滑动灵敏度"><NSlider v-model:value="settingStore.playerGestureSetting.seekSensitivity" :min="0.25" :max="3" :step="0.25" /></NFormItem>
+            <NFormItem label="亮度滑动灵敏度"><NSlider v-model:value="settingStore.playerGestureSetting.brightnessSensitivity" :min="0.25" :max="3" :step="0.25" /></NFormItem>
+            <NFormItem label="音量滑动灵敏度"><NSlider v-model:value="settingStore.playerGestureSetting.volumeSensitivity" :min="0.25" :max="3" :step="0.25" /></NFormItem>
+            <NFormItem label="记忆画面亮度"><NSwitch v-model:value="settingStore.playerGestureSetting.rememberBrightness" /></NFormItem>
+            <NFormItem label="手势操作提示"><NSwitch v-model:value="settingStore.playerGestureSetting.hints" /></NFormItem>
             <NDivider> 字幕样式 </NDivider>
             <NAlert type="info" class="mb-4">
               以下样式仅对 SRT / VTT 纯文本字幕生效；ASS / SSA 字幕使用文件内嵌样式渲染。

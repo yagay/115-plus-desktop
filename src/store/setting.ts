@@ -1,4 +1,5 @@
 import store from '.';
+import { defaultPlayerGestures } from '@/composables/usePlayerGestures';
 
 export type AppLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
 
@@ -33,6 +34,8 @@ export const useSettingStore = defineStore(
       autoPlay: true,
       isHistory: true,
     });
+
+    const playerGestureSetting = ref(defaultPlayerGestures());
 
     const cloudDownloadSetting = ref({
       deleteSourceFile: true,
@@ -100,6 +103,7 @@ export const useSettingStore = defineStore(
     return {
       generalSetting,
       videoPlayerSetting,
+      playerGestureSetting,
       cloudDownloadSetting,
       downloadSetting,
       uploadSetting,

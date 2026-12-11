@@ -4,7 +4,7 @@
       <div
         ref="videoContainer"
         class="relative w-full h-full bg-black overflow-hidden flex justify-center items-center"
-        @mousemove="handleMouseMove"
+        @pointermove="handleMouseMove"
         @mouseleave="hideControlsDelayed"
       >
         <video
@@ -14,8 +14,16 @@
           :transition="{ duration: 0.3 }"
           class="w-full h-full object-contain cursor-pointer"
           :class="{ 'cursor-none!': !controlsVisible && playing }"
-          @click="handleClick"
-          @dblclick="handleDblClick"
+          :style="{ filter: 'brightness(' + videoBrightness + ')', touchAction: 'none', userSelect: 'none' }"
+          @pointerdown="gestures.down"
+          @pointermove="gestures.move"
+          @pointerup="gestures.up"
+          @pointercancel="gestures.lost"
+          @lostpointercapture="gestures.lost"
+          @wheel="gestures.wheel"
+          @auxclick="gestures.auxiliary"
+          @dragstart.prevent
+          @mousedown.middle.prevent
         ></video>
         <!-- 视频加载中 -->
         <AnimatePresence>
@@ -80,9 +88,9 @@
               v-model:current-resolution="currentResolution"
               v-model:current-subtitle-value="currentSubtitleValue"
               v-model:video-list-show="videoListShow"
-              :current-time="currentTime"
+              :current-time="gestures.previewTime.value ?? currentTime"
               :duration="duration"
-              :progress="progress"
+              :progress="gestures.previewTime.value === null ? progress : (gestures.previewTime.value / duration) * 100"
               :is-fullscreen="isFullscreen"
               :has-previous-video="hasPreviousVideo"
               :has-next-video="hasNextVideo"
@@ -132,6 +140,7 @@
   import SubtitleLayer from './components/SubtitleLayer/SubtitleLayer.vue';
   import { useSettingStore } from '@/store/setting';
   import { vMotion } from 'motion-v';
+  import { usePlayerGestures, defaultPlayerGestures } from '@/composables/usePlayerGestures';
 
   const settingStore = useSettingStore();
   const message = useMessage();
@@ -163,6 +172,11 @@
     },
   );
 
+  const gestureSettings = computed(() => ({ ...defaultPlayerGestures(), ...settingStore.playerGestureSetting }));
+  const videoBrightness = ref(gestureSettings.value.rememberBrightness ? gestureSettings.value.brightness : 1);
+  watch(() => gestureSettings.value.rememberBrightness, (remember) => {
+    if (remember) settingStore.playerGestureSetting.brightness = videoBrightness.value;
+  });
   const firstLoaded = ref(true);
   const controlsVisible = ref(true);
   const { start: startControlsHideTimer, stop: stopControlsHideTimer } = useTimeoutFn(() => {
@@ -284,6 +298,7 @@
           // 窗口关闭时请求可能失败，忽略
         }
       }
+      gestures.cancel();
       destroyHls();
     });
   });
@@ -557,33 +572,6 @@
     videoRef.value.currentTime = Math.max(0, Math.min(time, duration.value));
   };
 
-  // 单击/双击处理：使用计数器区分单击与双击
-  let clickCount = 0;
-  const { start: startClickTimer, stop: stopClickTimer } = useTimeoutFn(
-    () => {
-      if (clickCount === 1) {
-        playing.value = !playing.value;
-        centerIndicatorRef.value?.show(playing.value ? 'play' : 'pause');
-      }
-      clickCount = 0;
-    },
-    250,
-    { immediate: false },
-  );
-
-  const handleClick = () => {
-    if (!videoRef.value || !file.value) return;
-    clickCount++;
-    stopClickTimer();
-    startClickTimer();
-  };
-
-  const handleDblClick = () => {
-    stopClickTimer();
-    clickCount = 0;
-    toggleFullscreen();
-  };
-
   // 控制条显示/隐藏
   const showControls = () => {
     controlsVisible.value = true;
@@ -596,7 +584,8 @@
     startControlsHideTimer();
   };
 
-  const handleMouseMove = () => {
+  const handleMouseMove = (event: PointerEvent) => {
+    if (event.pointerType !== 'mouse' || gestures.active.value || event.buttons) return;
     showControls();
     hideControlsDelayed();
   };
@@ -715,6 +704,7 @@
 
   // 切换分辨率（保持当前进度和播放状态）
   const changeResolution = (value: number) => {
+    gestures.cancel();
     const resolution = videoUrlList.value.find((res) => res.definition_n === value);
     if (resolution) {
       const currentPlaybackTime = currentTime.value;
@@ -756,6 +746,42 @@
     }
   };
 
+  const gestures = usePlayerGestures({
+    settings: () => gestureSettings.value,
+    bounds: () => videoContainer.value?.getBoundingClientRect(),
+    ready: () => !!videoRef.value && !!file.value,
+    time: () => currentTime.value,
+    duration: () => duration.value,
+    volume: () => volumeLevel.value,
+    brightness: () => videoBrightness.value,
+    rate: () => videoRef.value?.playbackRate ?? rate.value,
+    playing: () => playing.value,
+    setVolume: changeVolume,
+    setBrightness: (value) => {
+      videoBrightness.value = value;
+      if (gestureSettings.value.rememberBrightness) settingStore.playerGestureSetting.brightness = value;
+    },
+    setRate: (value) => {
+      if (videoRef.value) {
+        rate.value = value;
+        videoRef.value.playbackRate = value;
+      }
+    },
+    seek,
+    togglePlay: () => {
+      playing.value = !playing.value;
+      if (gestureSettings.value.hints) centerIndicatorRef.value?.show(playing.value ? 'play' : 'pause');
+    },
+    toggleControls: () => {
+      if (controlsVisible.value) { stopControlsHideTimer(); controlsVisible.value = false; }
+      else { showControls(); hideControlsDelayed(); }
+    },
+    fullscreen: () => { void toggleFullscreen(); },
+    hint: (kind, value) => centerIndicatorRef.value?.show(kind, value),
+  });
+  watch(() => [gestureSettings.value.mouse, gestureSettings.value.touch], () => gestures.cancel());
+  watch(() => file.value?.pc, () => gestures.cancel(), {flush:'sync'});
+
   const handleNextVideo = async () => {
     if (!hasNextVideo.value) {
       message.warning('已经是最后一个视频了');
@@ -781,6 +807,7 @@
   };
 
   const changeVideoUrl = async () => {
+    gestures.cancel();
     pauseHistorySave();
     await getVideoPlayUrl();
     await Promise.all([getVideoHistory(), getSubtitleList()]);

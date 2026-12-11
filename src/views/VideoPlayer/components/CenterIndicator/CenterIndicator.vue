@@ -11,7 +11,7 @@
       class="absolute inset-0 flex justify-center items-center z-15 pointer-events-none"
     >
       <div
-        class="bg-black/50 rounded-full w-20 h-20 flex flex-col justify-center items-center gap-0.5"
+        class="bg-black/50 rounded-2xl min-w-20 min-h-20 px-4 py-2 flex flex-col justify-center items-center gap-0.5"
       >
         <NIcon v-if="indicatorIcon" :size="36" class="text-white">
           <component :is="indicatorIcon" />
@@ -40,7 +40,7 @@
   import { vMotion } from 'motion-v';
   import type { Component } from 'vue';
 
-  type IndicatorType = 'play' | 'pause' | 'forward' | 'backward' | 'volume' | 'mute' | 'speed';
+  type IndicatorType = 'play' | 'pause' | 'forward' | 'backward' | 'volume' | 'mute' | 'speed' | 'brightness' | 'seek';
 
   const visible = ref(false);
   const indicatorKey = ref(0);
@@ -79,15 +79,19 @@
         return `${indicatorValue.value}%`;
       case 'speed':
         return `${indicatorValue.value}x`;
+      case 'brightness':
+        return `亮度 ${indicatorValue.value}%`;
+      case 'seek':
+        return String(indicatorValue.value);
       default:
         return '';
     }
   });
 
   const show = (type: IndicatorType, value?: string | number) => {
+    if (!visible.value || indicatorType.value !== type) indicatorKey.value++;
     indicatorType.value = type;
     indicatorValue.value = value ?? '';
-    indicatorKey.value++;
     visible.value = true;
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
@@ -95,5 +99,6 @@
     }, 600);
   };
 
+  onBeforeUnmount(() => { if (hideTimer) clearTimeout(hideTimer); });
   defineExpose({ show });
 </script>
