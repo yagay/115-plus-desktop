@@ -1,0 +1,48 @@
+name: Build Windows Client
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@v2
+        with:
+          runtime: node@lts
+          cache: true
+      - name: Test file filters
+        run: node --experimental-strip-types --test tests/file-filter.test.mjs
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - name: Configure 115 application credentials
+        shell: bash
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_KEY: ${{ secrets.APP_KEY }}
+        run: |
+          if [ -f .env ]; then cp .env .env.local; else touch .env.local; fi
+          printf '\nVITE_APP_ID=%s\nVITE_APP_KEY=%s\n' "$APP_ID" "$APP_KEY" >> .env.local
+      - name: Build Windows x64 NSIS installer
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.ci.conf.json
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: 115-plus-windows-x64
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
