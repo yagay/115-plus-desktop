@@ -215,27 +215,36 @@
     }
   };
 
+  let searchVersion=0;
+  let activeSearch: ReturnType<typeof fileSearch> | null=null;
+  onBeforeUnmount(()=>{searchVersion++;activeSearch?.abort();});
   const handleSearch = async () => {
     if (!searchParams.search_value) {
       message.warning('请输入搜索内容');
       return;
     }
-    if (loading.value) return;
+    searchVersion++;
+    activeSearch?.abort();
     data.value = [];
+    count.value=0;
     searchParams.offset = 0;
     getList();
   };
 
   const getList = async () => {
+    const version = searchVersion;
     try {
       loading.value = true;
-      const res = await fileSearch(searchParams);
-      data.value = [...data.value, ...res.data];
+      const method = fileSearch({...searchParams});
+      activeSearch=method;
+      const res = await method;
+      if(version!==searchVersion) return;
+      data.value = [...new Map([...data.value,...res.data].map(item=>[item.file_id,item])).values()];
       count.value = res.count;
     } catch (error) {
-      console.error('Error during search:', error);
+      if(version===searchVersion) message.error('搜索失败，请重试');
     } finally {
-      loading.value = false;
+      if(version===searchVersion) { loading.value = false; activeSearch=null; }
     }
   };
 
@@ -244,13 +253,14 @@
     if (target.scrollTop + target.clientHeight >= target.scrollHeight) {
       if (loading.value || count.value <= data.value.length) return;
       if (searchParams.offset !== undefined) {
-        searchParams.offset += 20;
+        searchParams.offset = data.value.length;
         getList();
       }
     }
   };
 
   const handleClear = () => {
+    searchVersion++; activeSearch?.abort(); loading.value=false;
     searchParams.search_value = '';
     searchParams.type = 0;
     searchParams.offset = 0;

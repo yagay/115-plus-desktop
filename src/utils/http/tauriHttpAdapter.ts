@@ -64,6 +64,7 @@ export default function adapterFetch(): AlovaRequestAdapter<FetchRequestInit, Re
     const fetchPromise = fetch(elements.url, {
       ...adapterConfig,
       method: elements.type,
+      headers,
       signal: ctrl.signal,
       body: bodyData,
     });
@@ -88,8 +89,10 @@ export default function adapterFetch(): AlovaRequestAdapter<FetchRequestInit, Re
             // Response's readable can only be read once and needs to be cloned before it can be reused.
             return response.clone();
           },
-          (err) =>
-            promiseReject(isTimeout ? newInstance(Error, 'fetchError: network timeout') : err),
+          (err) => {
+            clearTimeoutTimer(abortTimer);
+            return promiseReject(isTimeout ? newInstance(Error, 'fetchError: network timeout') : err);
+          },
         ),
 
       // The then in the Headers function needs to catch exceptions, otherwise the correct error object will not be obtained internally.
@@ -121,11 +124,11 @@ export default function adapterFetch(): AlovaRequestAdapter<FetchRequestInit, Re
             reader.read().then(({ done, value = new Uint8Array() }) => {
               if (done || isAborted) {
                 if (isAborted) {
-                  cb(total, 0);
+                  cb(loaded, total);
                 }
               } else {
                 loaded += value.byteLength;
-                cb(total, loaded);
+                cb(loaded, total);
                 return pump();
               }
             });

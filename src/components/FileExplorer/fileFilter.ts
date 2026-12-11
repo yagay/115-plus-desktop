@@ -19,12 +19,13 @@ export interface FileFilter {
   star: 'all' | 'yes' | 'no';
   label: string;
   recursive: boolean;
+  keepFolders: boolean;
 }
 export const emptyFilter = (): FileFilter => ({
   kinds: [], minSize: null, maxSize: null, sizeUnit: 'GB', include: '', exclude: '',
   suffixes: '', qualities: [], minMinutes: null, maxMinutes: null,
   uploadedFrom: '', uploadedTo: '', modifiedFrom: '', modifiedTo: '',
-  star: 'all', label: '', recursive: false,
+  star: 'all', label: '', recursive: false, keepFolders: false,
 });
 export const kindOptions: { label: string; value: FileKind }[] = [
   {label:'文件夹',value:'folder'}, {label:'视频',value:'video'}, {label:'图片',value:'image'},

@@ -38,7 +38,7 @@ export const useSettingStore = defineStore(
     const playerGestureSetting = ref(defaultPlayerGestures());
 
     const cloudDownloadSetting = ref({
-      deleteSourceFile: true,
+      deleteSourceFile: false,
     });
 
     const downloadSetting = ref({

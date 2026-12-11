@@ -40,9 +40,11 @@ const { onAuthRequired, onResponseRefreshToken } = createServerTokenAuthenticati
         userStore.refreshToken = res.data.refresh_token;
         userStore.expiresIn = res.data.expires_in;
       } catch (error) {
-        message.error('登录失效，请重新登录');
-        userStore.logout();
-        console.error(error);
+        const code = Number((error as {code?:number})?.code);
+        if ([40140116,40140119,40140125,40140121].includes(code)) {
+          message.error('登录失效，请重新登录');
+          userStore.logout();
+        } else message.warning('登录凭证刷新失败，请检查网络后重试');
         throw error;
       }
     },
@@ -84,7 +86,7 @@ export const alovaInst = createAlova({
     if (authRole === undefined) {
       await getApiLimiter().acquire();
     }
-    console.log(method);
+
   }),
   responded: onResponseRefreshToken({
     onSuccess: async (response, _method) => {
@@ -94,7 +96,7 @@ export const alovaInst = createAlova({
         throw new Error(response.statusText);
       }
       const json: ResponseData<unknown> = await response.clone().json();
-      console.log(json);
+
 
       // 限流自动重试（在通用错误处理之前拦截）
       if (json.code === 20130827 || json.errno === 20130827) {
@@ -103,7 +105,7 @@ export const alovaInst = createAlova({
         if (retryCount < MAX_RATE_LIMIT_RETRY) {
           _method.meta = { ...(_method.meta || {}), __rateLimitRetry: retryCount + 1 };
           const backoffMs = getBackoffDelay(retryCount);
-          console.warn(`[限流] ${backoffMs / 1000}s 后重试第 ${retryCount + 1} 次: ${_method.url}`);
+          console.warn(`[限流] ${backoffMs / 1000}s 后重试第 ${retryCount + 1} 次`);
           await delay(backoffMs);
           return _method.send();
         }
@@ -127,7 +129,8 @@ export const alovaInst = createAlova({
       return json;
     },
     onError: (err, _method) => {
-      message.error(JSON.stringify(err));
+      if ((err as {name?:string})?.name !== 'AbortError') message.error('网络请求失败，请重试');
+      throw err;
     },
     onComplete: async (_method) => {
       // 处理请求完成逻辑

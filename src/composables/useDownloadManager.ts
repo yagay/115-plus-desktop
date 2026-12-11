@@ -382,30 +382,30 @@ export const useDownloadManager = createSharedComposable(() => {
     parentGid: string,
     offset = 0,
   ) => {
-    if (cancelledFolderCollections.has(parentGid)) {
-      throw new Error(FOLDER_COLLECTION_ABORTED);
-    }
-
-    const res = await fileList({ cid: folderId, show_dir: 1, offset, limit: 1150 });
-
-    if (cancelledFolderCollections.has(parentGid)) {
-      throw new Error(FOLDER_COLLECTION_ABORTED);
-    }
-
-    for (const item of res.data) {
-      if (item.fc === '0') {
-        // 子文件夹：拼接相对路径继续递归
-        const subPath = currentPath ? `${currentPath}/${item.fn}` : item.fn;
-        await collectFolderFiles(item.fid, subPath, result, parentGid);
-      } else {
-        // 文件：path 为相对于文件夹根目录的完整文件路径（含文件名）
-        const filePath = currentPath ? `${currentPath}/${item.fn}` : item.fn;
-        result.push({ file: item, path: filePath });
+    const queue=[{id:folderId,path:currentPath,offset}];
+    const visited=new Set<string>();
+    for(let i=0;i<queue.length;i++) {
+      const folder=queue[i]!;
+      if(visited.has(folder.id)) continue;
+      visited.add(folder.id);
+      let cursor=folder.offset;
+      const seen=new Set<string>();
+      while(true) {
+        if(cancelledFolderCollections.has(parentGid)) throw new Error(FOLDER_COLLECTION_ABORTED);
+        const res=await fileList({cid:folder.id,show_dir:1,offset:cursor,limit:1000});
+        if(cancelledFolderCollections.has(parentGid)) throw new Error(FOLDER_COLLECTION_ABORTED);
+        let added=0;
+        for(const item of res.data) {
+          if(seen.has(item.fid)) continue;
+          seen.add(item.fid);added++;
+          const path=folder.path?`${folder.path}/${item.fn}`:item.fn;
+          if(String(item.fc)==='0') queue.push({id:item.fid,path,offset:0});
+          else result.push({file:item,path});
+        }
+        cursor+=res.data.length;
+        if(cursor>=Number(res.count)) break;
+        if(!added || !res.data.length) throw new Error('目录分页异常，停止收集');
       }
-    }
-
-    if (offset + res.data.length < res.count) {
-      await collectFolderFiles(folderId, currentPath, result, parentGid, offset + 1150);
     }
   };
 

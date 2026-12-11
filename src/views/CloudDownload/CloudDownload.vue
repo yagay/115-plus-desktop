@@ -9,13 +9,17 @@
         </template>
         刷新
       </NButton>
+      <NInput v-model:value="keyword" clearable placeholder="搜索当前页任务" />
+      <NSelect v-model:value="statusFilter" :options="statusOptions" class="w-32!" />
+      <NCheckbox v-model:checked="autoRefresh">自动刷新</NCheckbox>
+      <NText depth="3">当前页 {{ visibleTasks.length }} / {{ data.length }}</NText>
     </NSpace>
     <NDataTable
       ref="tableRef"
       remote
       flex-height
       :columns
-      :data
+      :data="visibleTasks"
       :pagination="(pagination as PaginationProps)"
       :row-key="(row: Task) => row.info_hash"
       :loading
@@ -31,15 +35,24 @@
   import { filesize } from 'filesize';
   import type { DataTableColumns, PaginationProps } from 'naive-ui';
   import { ReloadOutlined, CopyOutlined, DeleteOutlined, FolderOutlined } from '@vicons/antd';
-  import { useSettingStore } from '@/store/setting';
 
-  const settingStore = useSettingStore();
+
+
   const router = useRouter();
   const message = useMessage();
   const dialog = useDialog();
   const { copy } = useClipboard();
   const data = ref<Task[]>([]);
   const loading = ref(false);
+  const keyword=ref('');
+  const statusFilter=ref<number>(99);
+  const statusOptions=[{label:'全部状态',value:99},{label:'失败',value:-1},{label:'等待',value:0},{label:'下载中',value:1},{label:'已完成',value:2}];
+  const autoRefresh=ref(true);
+  const visibleTasks=computed(()=>data.value.filter(row=>(statusFilter.value===99||row.status===statusFilter.value)&&
+    (!keyword.value.trim()||[row.name,row.info_hash].some(s=>String(s||'').toLowerCase().includes(keyword.value.trim().toLowerCase())))));
+  let version=0;
+  let active=true;
+  let timer:ReturnType<typeof setInterval>|undefined;
   const pagination = reactive<PaginationProps>({
     page: 1,
     pageCount: 0,
@@ -130,18 +143,18 @@
               text
               type="error"
               onClick={() => {
-                flag.value = settingStore.cloudDownloadSetting.deleteSourceFile ? 1 : 0;
+                flag.value = 0;
                 dialog.warning({
                   title: '是否确认删除该下载任务？',
                   content: () => (
                     <NCheckbox v-model:checked={flag.value} checked-value={1} unchecked-value={0}>
-                      删除源文件
+                      同时删除网盘源文件（请谨慎选择）
                     </NCheckbox>
                   ),
                   positiveText: '确定',
                   negativeText: '取消',
                   onPositiveClick: () => {
-                    handleDelete(row.info_hash);
+                    return handleDelete(row.info_hash, flag.value);
                   },
                 });
               }}
@@ -161,26 +174,33 @@
     },
   ];
 
-  onMounted(() => {
-    getTaskList();
-  });
-
-  onActivated(() => {
-    getTaskList();
-  });
+  function activate() {
+    active=true;
+    if(!timer) {
+      void getTaskList();
+      timer=setInterval(()=>{if(active && autoRefresh.value && !loading.value && data.value.some(t=>t.status===0||t.status===1)) void getTaskList();},10000);
+    }
+  }
+  function deactivate() {active=false;version++;loading.value=false;clearInterval(timer);timer=undefined;}
+  onMounted(activate);
+  onActivated(activate);
+  onDeactivated(deactivate);
+  onBeforeUnmount(deactivate);
 
   const getTaskList = async () => {
+    const id=++version;
     try {
       loading.value = true;
       const res = await taskList({
         page: pagination.page!,
       });
+      if(id!==version||!active)return;
       data.value = res.data.tasks;
       pagination.pageCount = res.data.page_count;
     } catch (error) {
       console.error('Error fetching task list:', error);
     } finally {
-      loading.value = false;
+      if(id===version)loading.value = false;
     }
   };
 
@@ -189,11 +209,11 @@
     getTaskList();
   };
 
-  const handleDelete = async (info_hash: string) => {
+  const handleDelete = async (info_hash: string, removeSource: 0|1) => {
     try {
       await taskDelete({
         info_hash,
-        del_source_file: flag.value,
+        del_source_file: removeSource,
       });
       message.success('删除成功');
       getTaskList();

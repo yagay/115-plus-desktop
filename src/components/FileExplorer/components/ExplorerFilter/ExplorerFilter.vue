@@ -100,6 +100,7 @@
     </div>
     <div class="flex flex-wrap items-center gap-2 mt-3">
       <NCheckbox v-model:checked="draft.recursive">包含子文件夹（可能需要较多请求）</NCheckbox>
+      <NCheckbox v-model:checked="draft.keepFolders" :disabled="draft.recursive">保留导航文件夹</NCheckbox>
       <div class="flex-1"/>
       <NButton size="small" @click="draft = emptyFilter()">重置</NButton>
       <NButton size="small" type="primary" @click="apply">应用筛选</NButton>

@@ -48,7 +48,7 @@
       <NText v-if="filterScanning" depth="3">已扫描 {{ scanCount }} 项 / {{ scanFolders }} 个目录</NText>
       <NButton v-if="filterScanning" size="tiny" @click="cancelFilterScan">停止扫描</NButton>
       <NText v-if="filterNotice" type="warning">{{ filterNotice }}</NText>
-      <NButton v-if="filterNotice && !filterScanning" size="tiny" @click="getFileList">重新扫描</NButton>
+      <NButton v-if="filterNotice && !filterScanning" size="tiny" @click="() => getFileList()">重新扫描</NButton>
     </div>
 
     <!-- 主区域 -->
@@ -118,23 +118,23 @@
       v-model:show="folderModalShow"
       :type="folderModalType"
       :ids
-      @success="getFileList"
+      @success="() => getFileList()"
     />
     <RenameModal
       v-model:show="renameModalShow"
       :file-id="contextMenuState.targetItem?.fid || ''"
       :file-name="contextMenuState.targetItem?.fn || ''"
-      @success="getFileList"
+      @success="() => getFileList()"
     />
     <BatchRenameModal
       v-model:show="batchRenameModalShow"
       :files="batchRenameFiles"
-      @success="getFileList"
+      @success="() => getFileList()"
     />
     <NewFolderModal
       v-model:show="newFolderModalShow"
       :pid="params.cid || '0'"
-      @success="getFileList"
+      @success="() => getFileList()"
     />
   </NEl>
 </template>
@@ -250,8 +250,31 @@
   const scanFolders = ref(0);
   const filterNotice = ref('');
   const filteredCache = shallowRef<MyFile[] | null>(null);
+  // 完整目录快照与筛选结果分离，修改条件不重复扫描。仅缓存当前会话，限量及过期保护。
+  const directoryCache = new Map<string, {items: MyFile[]; path: Path[]; sort: SortConfig; at: number}>();
+  const cacheKey = () => JSON.stringify([userStore.userInfo, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder, params.o, params.asc]);
+  let activeListRequest: ReturnType<typeof fileList> | null = null;
+  function cancelListRequest() {
+    activeListRequest?.abort();
+    activeListRequest = null;
+  }
+  async function requestList(query: FileListRequestParams) {
+    const method = fileList(query);
+    activeListRequest = method;
+    try { return await method; }
+    finally { if (activeListRequest === method) activeListRequest = null; }
+  }
+  function applySnapshot(items: MyFile[]) {
+    const config = filterConfig.value;
+    const matches = items.filter(item => matchesFile(item, config) ||
+      (config.keepFolders && !config.recursive && !config.kinds.includes('folder') && String(item.fc) === '0'));
+    filteredCache.value = settingStore.generalSetting.customOrder !== 0
+      ? sortFiltered(matches,sortConfig.value.field,sortConfig.value.direction==='asc',settingStore.generalSetting.customOrder!==2)
+      : matches;
+    showFilteredPage();
+  }
   let requestVersion = 0;
-  onUnmounted(() => { requestVersion++; });
+  onUnmounted(() => { requestVersion++; cancelListRequest(); directoryCache.clear(); });
 
   // 收藏夹面板状态由使用方各自持有（主页 / 弹窗），避免同屏多个实例共享同一份状态互相干扰
   const favoritesCollapsed = defineModel<boolean>('favoritesCollapsed', { default: true });
@@ -350,6 +373,7 @@
 
   function cancelFilterScan() {
     requestVersion++;
+    cancelListRequest();
     filterScanning.value = false;
     loading.value = false;
     filterNotice.value = '已停止扫描，结果未完成；可重新扫描或清除筛选。';
@@ -364,7 +388,7 @@
     pagination.page = 1;
     clearSelection();
     contextMenuState.value = { visible:false,x:0,y:0,targetItem:null };
-    void getFileList();
+    void getFileList(true);
   }
 
   async function scanFilteredDirectory(version: number) {
@@ -373,7 +397,8 @@
     const queue = [rootCid];
     const visited = new Set<string>();
     const matched = new Map<string, MyFile>();
-    const batchSize = 200;
+    const key = cacheKey();
+    const batchSize = 1000;
     const query = { ...params, offset: 0, limit: batchSize };
     filterScanning.value = true;
     scanCount.value = 0;
@@ -390,7 +415,7 @@
         const seen = new Set<string>();
         while (true) {
           if (version !== requestVersion) return;
-          const response = await fileList({ ...query, cid: folder, offset });
+          const response = await requestList({ ...query, cid: folder, offset });
           if (version !== requestVersion) return;
           if (!Array.isArray(response.data)) throw new Error('文件列表响应异常');
           if (folder === rootCid && offset === 0) {
@@ -405,7 +430,7 @@
             seen.add(item.fid);
             added++;
             if (config.recursive && String(item.fc)==='0' && !visited.has(item.fid)) queue.push(item.fid);
-            if (matchesFile(item, config)) matched.set(item.fid,item);
+            matched.set(item.fid,item);
           }
           scanCount.value += added;
           offset += response.data.length;
@@ -417,10 +442,12 @@
       }
       if (version !== requestVersion) return;
       const items = Array.from(matched.values());
-      filteredCache.value = config.recursive && settingStore.generalSetting.customOrder !== 0
-        ? sortFiltered(items,sortConfig.value.field,sortConfig.value.direction==='asc',settingStore.generalSetting.customOrder!==2)
-        : items;
-      showFilteredPage();
+      if (items.length <= 50000) {
+        directoryCache.delete(key);
+        directoryCache.set(key,{items,path:[...path.value],sort:{...sortConfig.value},at:Date.now()});
+        while(directoryCache.size>3) { const first=directoryCache.keys().next().value; if(first===undefined) break; directoryCache.delete(first); }
+      }
+      applySnapshot(items);
     } catch (error) {
       if (version !== requestVersion) return;
       console.error('文件筛选失败',error);
@@ -434,12 +461,14 @@
     }
   }
 
-  const getFileList = async () => {
+  const getFileList = async (reuseCache = false) => {
     params.cid = normalizeCid(params.cid);
     if (params.cid) forderTemp.value.set(params.cid, pagination.page || 1);
     cid.value = params.cid;
     params.offset = ((pagination.page || 1) - 1) * (pagination.pageSize || 50);
     const version = ++requestVersion;
+    cancelListRequest();
+    if (!reuseCache) directoryCache.clear();
     loading.value = true;
     filterScanning.value = false;
     filterNotice.value = '';
@@ -447,11 +476,19 @@
     clearSelection();
     contextMenuState.value = { visible:false,x:0,y:0,targetItem:null };
     if (filterCount.value && !isSearching.value) {
+      const cached = directoryCache.get(cacheKey());
+      if (reuseCache && cached && Date.now()-cached.at < 120000) {
+        path.value = cached.path;
+        if (settingStore.generalSetting.customOrder === 0) sortConfig.value = cached.sort;
+        applySnapshot(cached.items);
+        loading.value = false;
+        return;
+      }
       await scanFilteredDirectory(version);
       return;
     }
     try {
-      const res = await fileList({ ...params });
+      const res = await requestList({ ...params });
       if (version !== requestVersion) return;
       data.value = res.data;
       pagination.itemCount = res.count;
@@ -465,6 +502,8 @@
         };
       }
       clearSelection();
+    } catch (error) {
+      if (version === requestVersion) { data.value=[]; pagination.itemCount=0; message.error('文件列表加载失败，请刷新重试'); }
     } finally {
       if (version === requestVersion) loading.value = false;
     }
@@ -520,7 +559,12 @@
 
   /** 执行搜索请求 */
   async function executeSearch(offset: number) {
+    const version = ++requestVersion;
+    cancelListRequest();
+    filterScanning.value = false;
     loading.value = true;
+    clearSelection();
+    data.value=[];
     try {
       const res = await fileSearch({
         search_value: searchKeyword.value,
@@ -529,10 +573,14 @@
         offset,
         fc: 1,
       });
+      if (version !== requestVersion) return;
       data.value = res.data.map(searchFileToMyFile);
       pagination.itemCount = res.count;
+      path.value=[];
+    } catch (error) {
+      if (version === requestVersion) message.error('搜索失败，请重试');
     } finally {
-      loading.value = false;
+      if (version === requestVersion) loading.value = false;
     }
   }
 
@@ -545,14 +593,11 @@
     isSearching.value = true;
     pagination.page = 1;
     await executeSearch(0);
-    path.value = [];
-    clearSelection();
   }
 
   async function handleSearchPage() {
     const offset = ((pagination.page || 1) - 1) * (pagination.pageSize || 50);
     await executeSearch(offset);
-    clearSelection();
   }
 
   function handleRefresh() {
@@ -591,7 +636,10 @@
     }
     params.o = sortConfig.value.field;
     params.asc = sortConfig.value.direction === 'asc' ? 1 : 0;
-    getFileList();
+    if (filterCount.value && filteredCache.value) {
+      filteredCache.value = sortFiltered(filteredCache.value,sortConfig.value.field,sortConfig.value.direction==='asc',settingStore.generalSetting.customOrder!==2);
+      showFilteredPage();
+    } else getFileList();
   }
 
   // ============ 收藏 ============
@@ -1015,7 +1063,7 @@
       params.cid = normalizeCid(cid);
       pagination.page = filterCount.value ? 1 : forderTemp.value.get(params.cid) || 1;
     }
-    getFileList();
+    getFileList(true);
   }
 
   function refresh() {
@@ -1026,5 +1074,6 @@
     return data.value;
   }
 
-  defineExpose({ navigate, refresh, getItems });
+  function getFilteredItems(): MyFile[] | null { return filterCount.value ? filteredCache.value : null; }
+  defineExpose({ navigate, refresh, getItems, getFilteredItems });
 </script>
