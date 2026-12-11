@@ -10,6 +10,7 @@
     AppstoreOutlined,
     UnorderedListOutlined,
     SearchOutlined,
+    FilterOutlined,
   } from '@vicons/antd';
   import { DriveFileMoveOutlined, DriveFileRenameOutlineOutlined } from '@vicons/material';
   import type { DropdownOption } from 'naive-ui';
@@ -23,6 +24,8 @@
     show: ToolbarAction[];
     isSearching: boolean;
     enableSearch?: boolean;
+    filterCount?: number;
+    filterOpen?: boolean;
   }>();
 
   const emit = defineEmits<{
@@ -38,6 +41,7 @@
     batchRename: [];
     batchDelete: [];
     search: [];
+    filter: [];
   }>();
 
   const searchKeyword = defineModel<string>('searchKeyword', { default: '' });
@@ -208,6 +212,11 @@
         </NIcon>
       </template>
     </NInput>
+
+    <NButton v-if="show.includes('filter')" size="small" :type="filterCount || filterOpen ? 'primary' : 'default'" quaternary @click="emit('filter')">
+      <template #icon><NIcon><FilterOutlined /></NIcon></template>
+      筛选{{ filterCount ? ' (' + filterCount + ')' : '' }}
+    </NButton>
 
     <!-- 视图切换 -->
     <NButtonGroup v-if="show.includes('viewToggle')" size="small">

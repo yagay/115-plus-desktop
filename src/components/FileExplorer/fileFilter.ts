@@ -1,0 +1,122 @@
+import type { MyFile, SortField } from '@/api/types/file';
+
+export type FileKind = 'folder' | 'video' | 'image' | 'audio' | 'document' | 'archive' | 'app' | 'book' | 'other';
+export interface FileFilter {
+  kinds: FileKind[];
+  minSize: number | null;
+  maxSize: number | null;
+  sizeUnit: 'MB' | 'GB';
+  include: string;
+  exclude: string;
+  suffixes: string;
+  qualities: number[];
+  minMinutes: number | null;
+  maxMinutes: number | null;
+  uploadedFrom: string;
+  uploadedTo: string;
+  modifiedFrom: string;
+  modifiedTo: string;
+  star: 'all' | 'yes' | 'no';
+  label: string;
+  recursive: boolean;
+}
+export const emptyFilter = (): FileFilter => ({
+  kinds: [], minSize: null, maxSize: null, sizeUnit: 'GB', include: '', exclude: '',
+  suffixes: '', qualities: [], minMinutes: null, maxMinutes: null,
+  uploadedFrom: '', uploadedTo: '', modifiedFrom: '', modifiedTo: '',
+  star: 'all', label: '', recursive: false,
+});
+export const kindOptions: { label: string; value: FileKind }[] = [
+  {label:'文件夹',value:'folder'}, {label:'视频',value:'video'}, {label:'图片',value:'image'},
+  {label:'音乐',value:'audio'}, {label:'文档',value:'document'}, {label:'压缩包',value:'archive'},
+  {label:'应用',value:'app'}, {label:'书籍',value:'book'}, {label:'其他',value:'other'},
+];
+const groups: Partial<Record<FileKind, string[]>> = {
+  video: 'mp4 mkv avi mov webm flv wmv rmvb m4v ts mpg mpeg 3gp m2ts vob'.split(' '),
+  image: 'jpg jpeg png gif svg webp bmp tiff ico heic avif raw'.split(' '),
+  audio: 'mp3 wav flac ogg aac wma ape m4a opus'.split(' '),
+  document: 'pdf doc docx xls xlsx ppt pptx txt md csv rtf odt ods odp'.split(' '),
+  archive: 'zip rar 7z tar gz bz2 xz zst iso tgz'.split(' '),
+  app: 'exe msi apk ipa dmg deb rpm appimage'.split(' '),
+  book: 'epub mobi azw azw3 djvu fb2'.split(' '),
+};
+const words = (s: string) => s.toLowerCase().split(/[\s,，;；]+/).filter(Boolean);
+const extension = (f: MyFile) => (f.ico || (f.fn.includes('.') ? f.fn.split('.').pop() : '') || '').toLowerCase().replace(/^\./, '');
+export function fileKind(f: MyFile): FileKind {
+  if (String(f.fc) === '0') return 'folder';
+  if (Number(f.isv) === 1) return 'video';
+  const ext = extension(f);
+  for (const [kind, exts] of Object.entries(groups)) {
+    if (exts.includes(ext)) return kind as FileKind;
+  }
+  return 'other';
+}
+export function activeFilterCount(f: FileFilter): number {
+  return [f.kinds.length, f.minSize !== null || f.maxSize !== null,
+    f.include.trim(), f.exclude.trim(), f.suffixes.trim(), f.qualities.length,
+    f.minMinutes !== null || f.maxMinutes !== null, f.uploadedFrom || f.uploadedTo,
+    f.modifiedFrom || f.modifiedTo, f.star !== 'all', f.label.trim(), f.recursive].filter(Boolean).length;
+}
+export function filterSummary(f: FileFilter): string[] {
+  return [
+    f.kinds.length ? kindOptions.filter(k => f.kinds.includes(k.value)).map(k=>k.label).join(' / ') : '',
+    f.minSize !== null || f.maxSize !== null ? `大小：${f.minSize ?? '不限'} – ${f.maxSize ?? '不限'} ${f.sizeUnit}` : '',
+    f.include && '包含：'+f.include, f.exclude && '排除：'+f.exclude,
+    f.suffixes && '后缀：'+f.suffixes,
+    f.qualities.length ? '画质：'+f.qualities.map(v=>(({1:'标清',2:'高清',3:'超清',4:'1080P',5:'4K',100:'原画'} as Record<number,string>)[v] || v)).join(' / ') : '',
+    f.minMinutes !== null || f.maxMinutes !== null ? `时长：${f.minMinutes ?? '不限'} – ${f.maxMinutes ?? '不限'} 分钟` : '',
+    (f.uploadedFrom || f.uploadedTo) && '上传：'+(f.uploadedFrom || '不限')+' – '+(f.uploadedTo || '不限'),
+    (f.modifiedFrom || f.modifiedTo) && '修改：'+(f.modifiedFrom || '不限')+' – '+(f.modifiedTo || '不限'),
+    f.star !== 'all' && (f.star === 'yes' ? '已星标' : '未星标'), f.label && '标签：'+f.label,
+    f.recursive && '包含子文件夹',
+  ].filter((x): x is string => typeof x === 'string' && !!x);
+}
+function inRange(value: number | null, min: number | null, max: number | null) {
+  return (min === null && max === null) || (value !== null && Number.isFinite(value) &&
+    (min === null || value >= min) && (max === null || value <= max));
+}
+function dateRange(raw: number, from: string, to: string) {
+  if (!from && !to) return true;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return false;
+  const t = n < 1e12 ? n * 1000 : n;
+  const start = from ? new Date(from+'T00:00:00').getTime() : -Infinity;
+  const end = to ? new Date(to+'T00:00:00') : null;
+  if (end) end.setDate(end.getDate()+1);
+  return t >= start && (!end || t < end.getTime());
+}
+export function matchesFile(file: MyFile, f: FileFilter): boolean {
+  const kind = fileKind(file);
+  const name = file.fn.toLowerCase();
+  const factor = f.sizeUnit === 'GB' ? 1024**3 : 1024**2;
+  const size = kind === 'folder' || file.fs == null ? null : Number(file.fs)/factor;
+  const duration = Number(file.play_long);
+  if (f.kinds.length && !f.kinds.includes(kind)) return false;
+  if (!inRange(size, f.minSize, f.maxSize)) return false;
+  if (!words(f.include).every(w=>name.includes(w)) || words(f.exclude).some(w=>name.includes(w))) return false;
+  const suffixes = words(f.suffixes).map(w=>w.replace(/^\./,''));
+  if (suffixes.length && (kind === 'folder' || !suffixes.includes(extension(file)))) return false;
+  if (f.qualities.length && (kind !== 'video' || ![Number(file.def),Number(file.def2)].some(v=>f.qualities.includes(v)))) return false;
+  if (!inRange((kind === 'video' || kind === 'audio') && duration > 0 ? duration/60 : null, f.minMinutes, f.maxMinutes)) return false;
+  if (!dateRange(file.uppt, f.uploadedFrom, f.uploadedTo) || !dateRange(file.upt || file.uet, f.modifiedFrom, f.modifiedTo)) return false;
+  if (f.star !== 'all' && String(file.ism) !== (f.star === 'yes' ? '1' : '0')) return false;
+  if (f.label.trim() && !(file.fl || []).some(l=>l.name.toLowerCase().includes(f.label.trim().toLowerCase()))) return false;
+  return true;
+}
+export function sortFiltered(items: MyFile[], field: SortField, asc: boolean, foldersFirst: boolean): MyFile[] {
+  const key = (f: MyFile): string | number => {
+    switch(field) {
+      case 'file_name': return f.fn;
+      case 'file_size': return Number(f.fs)||0;
+      case 'user_ptime': return Number(f.uppt)||0;
+      case 'user_utime': return Number(f.upt || f.uet)||0;
+      case 'file_type': return extension(f);
+    }
+  };
+  return [...items].sort((a,b)=>{
+    if (foldersFirst && String(a.fc) !== String(b.fc)) return String(a.fc) === '0' ? -1 : 1;
+    const x=key(a), y=key(b);
+    const cmp=typeof x==='number' && typeof y==='number' ? x-y : String(x).localeCompare(String(y),undefined,{numeric:true,sensitivity:'base'});
+    return asc ? cmp : -cmp;
+  });
+}

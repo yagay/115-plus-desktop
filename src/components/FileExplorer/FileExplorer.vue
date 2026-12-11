@@ -6,6 +6,9 @@
       v-model:search-keyword="searchKeyword"
       :show="toolbarActions"
       :enable-search="props.enableSearch"
+      :filter-count="filterCount"
+      :filter-open="filterOpen"
+      @filter="filterOpen = !filterOpen"
       :view-mode="viewMode"
       :loading="loading"
       :has-selection="selectedItems.size > 0"
@@ -37,6 +40,16 @@
       @toggle-favorite="toggleFavorite"
       @toggle-favorites="toggleFavoritesPanel"
     />
+
+    <ExplorerFilter v-if="props.enableFilter" v-model:show="filterOpen" :model-value="filterConfig" :loading="loading" @apply="applyFilter" />
+    <div v-if="filterCount" class="flex items-center flex-wrap gap-2 px-3 py-1 border-b border-(--border-color)">
+      <NTag v-for="s in filterSummary(filterConfig)" :key="s" size="small">{{ s }}</NTag>
+      <NButton size="tiny" quaternary @click="applyFilter(emptyFilter())">清除全部</NButton>
+      <NText v-if="filterScanning" depth="3">已扫描 {{ scanCount }} 项 / {{ scanFolders }} 个目录</NText>
+      <NButton v-if="filterScanning" size="tiny" @click="cancelFilterScan">停止扫描</NButton>
+      <NText v-if="filterNotice" type="warning">{{ filterNotice }}</NText>
+      <NButton v-if="filterNotice && !filterScanning" size="tiny" @click="getFileList">重新扫描</NButton>
+    </div>
 
     <!-- 主区域 -->
     <div class="flex flex-1 overflow-hidden min-h-0">
@@ -127,6 +140,8 @@
 </template>
 
 <script setup lang="ts">
+  import ExplorerFilter from './components/ExplorerFilter/ExplorerFilter.vue';
+  import { emptyFilter, activeFilterCount, filterSummary, matchesFile, sortFiltered, type FileFilter } from './fileFilter';
   import type { PaginationProps } from 'naive-ui';
   import { fileDetail, fileList, fileSearch, deleteFile } from '@/api/file';
   import type {
@@ -183,6 +198,7 @@
       contextMenu?: boolean | ContextMenuAction[];
       columns?: ListColumn[];
       enableSearch?: boolean;
+      enableFilter?: boolean;
       showFavorites?: boolean;
       /** 目录导航委托给外部处理（主页会写入路由，由 URL 变化驱动加载），默认直接本地跳转 */
       deferNavigation?: boolean;
@@ -194,6 +210,7 @@
       contextMenu: true,
       columns: () => ['size', 'type', 'createTime', 'modifyTime'],
       enableSearch: false,
+      enableFilter: false,
       showFavorites: true,
       deferNavigation: false,
     },
@@ -201,8 +218,8 @@
 
   const toolbarActions = computed(() => {
     if (props.toolbar === false) return [];
-    if (props.toolbar === true) return allToolbarActions;
-    return props.toolbar;
+    const actions = props.toolbar === true ? allToolbarActions : props.toolbar;
+    return props.enableFilter && !props.onlyFolder ? [...actions, 'filter' as const] : actions;
   });
 
   const contextMenuActions = computed(() => {
@@ -225,6 +242,17 @@
   const sortConfig = defineModel<SortConfig>('sortConfig', {
     default: () => ({ field: 'user_utime', direction: 'desc' }),
   });
+  const filterConfig = defineModel<FileFilter>('filterConfig', { default: emptyFilter });
+  const filterOpen = ref(false);
+  const filterCount = computed(() => props.enableFilter && !props.onlyFolder ? activeFilterCount(filterConfig.value) : 0);
+  const filterScanning = ref(false);
+  const scanCount = ref(0);
+  const scanFolders = ref(0);
+  const filterNotice = ref('');
+  const filteredCache = shallowRef<MyFile[] | null>(null);
+  let requestVersion = 0;
+  onUnmounted(() => { requestVersion++; });
+
   // 收藏夹面板状态由使用方各自持有（主页 / 弹窗），避免同屏多个实例共享同一份状态互相干扰
   const favoritesCollapsed = defineModel<boolean>('favoritesCollapsed', { default: true });
 
@@ -309,14 +337,122 @@
   /** 统一 cid 形式：接口根目录返回数字 0，空值同样按根目录处理，最终归一为字符串。 */
   const normalizeCid = (cid?: string | number) => String(cid || '0');
 
+  function showFilteredPage() {
+    if (!filteredCache.value) return;
+    const size = pagination.pageSize || 50;
+    pagination.itemCount = filteredCache.value.length;
+    pagination.page = Math.min(pagination.page || 1, Math.max(1, Math.ceil(filteredCache.value.length / size)));
+    const offset = ((pagination.page || 1) - 1) * size;
+    data.value = filteredCache.value.slice(offset, offset + size);
+    clearSelection();
+    contextMenuState.value = { visible:false,x:0,y:0,targetItem:null };
+  }
+
+  function cancelFilterScan() {
+    requestVersion++;
+    filterScanning.value = false;
+    loading.value = false;
+    filterNotice.value = '已停止扫描，结果未完成；可重新扫描或清除筛选。';
+    filteredCache.value = null;
+    data.value = [];
+    pagination.itemCount = 0;
+    clearSelection();
+  }
+
+  function applyFilter(value: FileFilter) {
+    filterConfig.value = { ...value };
+    pagination.page = 1;
+    clearSelection();
+    contextMenuState.value = { visible:false,x:0,y:0,targetItem:null };
+    void getFileList();
+  }
+
+  async function scanFilteredDirectory(version: number) {
+    const config = { ...filterConfig.value };
+    const rootCid = normalizeCid(params.cid);
+    const queue = [rootCid];
+    const visited = new Set<string>();
+    const matched = new Map<string, MyFile>();
+    const batchSize = 200;
+    const query = { ...params, offset: 0, limit: batchSize };
+    filterScanning.value = true;
+    scanCount.value = 0;
+    scanFolders.value = 0;
+    data.value = [];
+    pagination.itemCount = 0;
+    try {
+      for (let i=0; i<queue.length; i++) {
+        const folder = queue[i]!;
+        if (visited.has(folder)) continue;
+        visited.add(folder);
+        scanFolders.value++;
+        let offset = 0;
+        const seen = new Set<string>();
+        while (true) {
+          if (version !== requestVersion) return;
+          const response = await fileList({ ...query, cid: folder, offset });
+          if (version !== requestVersion) return;
+          if (!Array.isArray(response.data)) throw new Error('文件列表响应异常');
+          if (folder === rootCid && offset === 0) {
+            path.value = response.path.map(item => ({...item,cid:normalizeCid(item.cid)}));
+            if (settingStore.generalSetting.customOrder === 0) {
+              sortConfig.value = {field:response.order,direction:response.is_asc === 1 ? 'asc':'desc'};
+            }
+          }
+          let added = 0;
+          for (const item of response.data) {
+            if (seen.has(item.fid)) continue;
+            seen.add(item.fid);
+            added++;
+            if (config.recursive && String(item.fc)==='0' && !visited.has(item.fid)) queue.push(item.fid);
+            if (matchesFile(item, config)) matched.set(item.fid,item);
+          }
+          scanCount.value += added;
+          offset += response.data.length;
+          if (offset >= Number(response.count)) break;
+          if (!added || !response.data.length) throw new Error('分页未完整返回，已停止以避免重复请求');
+          await new Promise(resolve=>setTimeout(resolve,150));
+        }
+        if (i+1<queue.length) await new Promise(resolve=>setTimeout(resolve,150));
+      }
+      if (version !== requestVersion) return;
+      const items = Array.from(matched.values());
+      filteredCache.value = config.recursive && settingStore.generalSetting.customOrder !== 0
+        ? sortFiltered(items,sortConfig.value.field,sortConfig.value.direction==='asc',settingStore.generalSetting.customOrder!==2)
+        : items;
+      showFilteredPage();
+    } catch (error) {
+      if (version !== requestVersion) return;
+      console.error('文件筛选失败',error);
+      filterNotice.value = '扫描未完成，未显示不完整结果；请重新扫描。';
+      message.error('文件筛选失败');
+    } finally {
+      if (version === requestVersion) {
+        filterScanning.value = false;
+        loading.value = false;
+      }
+    }
+  }
+
   const getFileList = async () => {
     params.cid = normalizeCid(params.cid);
     if (params.cid) forderTemp.value.set(params.cid, pagination.page || 1);
     cid.value = params.cid;
     params.offset = ((pagination.page || 1) - 1) * (pagination.pageSize || 50);
+    const version = ++requestVersion;
     loading.value = true;
+    filterScanning.value = false;
+    filterNotice.value = '';
+    filteredCache.value = null;
+    clearSelection();
+    contextMenuState.value = { visible:false,x:0,y:0,targetItem:null };
+    if (filterCount.value && !isSearching.value) {
+      await scanFilteredDirectory(version);
+      return;
+    }
     try {
       const res = await fileList({ ...params });
+      if (version !== requestVersion) return;
       data.value = res.data;
       pagination.itemCount = res.count;
       // 根目录项的 cid 是数字 0，统一成字符串，避免下游用真值判断时被丢弃
@@ -330,7 +466,7 @@
       }
       clearSelection();
     } finally {
-      loading.value = false;
+      if (version === requestVersion) loading.value = false;
     }
   };
 
@@ -548,7 +684,7 @@
   }
 
   function getSelectedFiles(): MyFile[] {
-    return data.value.filter((i) => selectedItems.value.has(i.fid));
+    return filteredItems.value.filter((i) => selectedItems.value.has(i.fid));
   }
 
   // ============ 事件处理 ============
@@ -638,6 +774,10 @@
 
   const handlePageChange = (page: number) => {
     pagination.page = page;
+    if (filterCount.value && !isSearching.value) {
+      showFilteredPage();
+      return;
+    }
     if (isSearching.value) {
       handleSearchPage();
     } else {
@@ -649,6 +789,10 @@
     pagination.pageSize = size;
     params.limit = size;
     pagination.page = 1;
+    if (filterCount.value && !isSearching.value) {
+      showFilteredPage();
+      return;
+    }
     if (isSearching.value) {
       handleSearch();
     } else {
@@ -869,7 +1013,7 @@
   function navigate(cid?: string | number) {
     if (cid !== undefined && cid !== null) {
       params.cid = normalizeCid(cid);
-      pagination.page = forderTemp.value.get(params.cid) || 1;
+      pagination.page = filterCount.value ? 1 : forderTemp.value.get(params.cid) || 1;
     }
     getFileList();
   }
