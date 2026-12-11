@@ -279,9 +279,7 @@
       </NTabPane>
       <NTabPane name="cloudDownloadSetting" tab="云下载设置">
         <NForm label-placement="left" label-width="auto">
-          <NFormItem label="默认删除源文件" path="cloudDownloadSetting.deleteSourceFile">
-            <NSwitch v-model:value="settingStore.cloudDownloadSetting.deleteSourceFile" />
-          </NFormItem>
+          <NAlert type="info">删除云下载任务时默认保留网盘源文件，只有在确认弹窗中主动勾选才会删除。</NAlert>
         </NForm>
       </NTabPane>
       <NTabPane name="downloadSetting" tab="下载设置">

@@ -36,6 +36,8 @@ use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 use tauri_plugin_pinia::ManagerExt as PiniaManagerExt;
 use tauri_plugin_window_state::StateFlags;
 
+mod api_gate;
+mod directory_index;
 mod download;
 mod proxy;
 mod subtitle;
@@ -193,6 +195,10 @@ pub fn run() {
         // ---- Tauri command 注册 ----
         .invoke_handler(tauri::generate_handler![
             subtitle::subtitle_get_system_font_config,
+            api_gate::api_acquire,
+            directory_index::directory_index_replace,
+            directory_index::directory_index_report,
+            directory_index::directory_index_clear,
             // 代理
             proxy::proxy_set_config,
             proxy::proxy_get_effective,

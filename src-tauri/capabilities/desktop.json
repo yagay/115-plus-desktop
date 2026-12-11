@@ -1,7 +1,14 @@
 {
   "identifier": "desktop-capability",
-  "platforms": ["macOS", "windows", "linux"],
-  "windows": ["main", "video-player"],
+  "platforms": [
+    "macOS",
+    "windows",
+    "linux"
+  ],
+  "windows": [
+    "main",
+    "video-player"
+  ],
   "permissions": [
     "pinia:default",
     "core:event:default",
@@ -31,6 +38,7 @@
     "core:event:allow-emit-to",
     "dialog:default",
     "updater:default",
-    "process:default"
+    "process:default",
+    "core:window:allow-set-always-on-top"
   ]
 }

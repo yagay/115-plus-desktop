@@ -6,6 +6,7 @@ import { useUserStoreWithOut } from '@/store/user';
 import type { DeviceCodeToTokenResponseData } from '@/api/types/user';
 import { refreshToken } from '@/api/user';
 import { useSettingStoreWithOut } from '@/store/setting';
+import { invoke } from '@tauri-apps/api/core';
 import { createRateLimiter, getBackoffDelay, MAX_RATE_LIMIT_RETRY } from '@/utils/rateLimit';
 import { delay } from 'es-toolkit';
 
@@ -84,7 +85,9 @@ export const alovaInst = createAlova({
     // 对非认证请求进行令牌桶限流
     const authRole = method.meta?.authRole;
     if (authRole === undefined) {
-      await getApiLimiter().acquire();
+      const rate=useSettingStoreWithOut().generalSetting.apiRateLimit;
+      try { await invoke('api_acquire',{rate}); }
+      catch { await getApiLimiter().acquire(); }
     }
 
   }),

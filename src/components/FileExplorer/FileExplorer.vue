@@ -51,6 +51,20 @@
       <NButton v-if="filterNotice && !filterScanning" size="tiny" @click="() => getFileList()">重新扫描</NButton>
     </div>
 
+    <div v-if="props.enableFilter && !isSearching" class="flex items-center flex-wrap gap-2 px-3 py-1 border-b border-(--border-color)">
+      <NButton size="tiny" quaternary @click="indexOpen=!indexOpen">本地索引</NButton>
+      <NText depth="3" v-if="filteredCache">筛选结果：{{ filteredCache.filter(f=>String(f.fc)==='0').length }} 个文件夹 / {{ filteredCache.filter(f=>String(f.fc)!=='0').length }} 个文件</NText>
+      <template v-if="indexOpen">
+        <NCheckbox v-model:checked="indexRecursive" :disabled="indexBusy">包含子目录</NCheckbox>
+        <NButton size="tiny" :disabled="loading || indexBusy" @click="buildIndex">建立／更新索引</NButton>
+        <NButton v-if="indexBusy" size="tiny" @click="cancelIndex">取消</NButton>
+        <NButton size="tiny" :disabled="indexBusy" @click="readIndex">查看统计</NButton>
+        <NButton size="tiny" :disabled="indexBusy" @click="clearIndex">清除本账号本地索引</NButton>
+        <NText v-if="indexBusy" depth="3">已扫描 {{ indexProgress }} 项</NText>
+        <NText v-else-if="indexReport" depth="3">{{ indexReport.folders }} 个文件夹 · {{ indexReport.files }} 个文件 · {{ (indexReport.bytes/1073741824).toFixed(2) }} GB · SHA1 重复组 {{ indexReport.duplicateGroups }}<span v-if="indexReport.emptyFolders!==null"> · 空文件夹 {{ indexReport.emptyFolders }}</span> · {{ new Date(indexReport.updatedAt*1000).toLocaleString() }}</NText>
+        <NText v-else depth="3">索引仅保存在本机，手动更新；统计不是实时云端结果。</NText>
+      </template>
+    </div>
     <!-- 主区域 -->
     <div class="flex flex-1 overflow-hidden min-h-0">
       <ExplorerView
@@ -252,7 +266,7 @@
   const filteredCache = shallowRef<MyFile[] | null>(null);
   // 完整目录快照与筛选结果分离，修改条件不重复扫描。仅缓存当前会话，限量及过期保护。
   const directoryCache = new Map<string, {items: MyFile[]; path: Path[]; sort: SortConfig; at: number}>();
-  const cacheKey = () => JSON.stringify([userStore.userInfo, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder, params.o, params.asc]);
+  const cacheKey = () => JSON.stringify([userStore.userInfo?.user_id, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder]);
   let activeListRequest: ReturnType<typeof fileList> | null = null;
   function cancelListRequest() {
     activeListRequest?.abort();
@@ -274,7 +288,53 @@
     showFilteredPage();
   }
   let requestVersion = 0;
-  onUnmounted(() => { requestVersion++; cancelListRequest(); directoryCache.clear(); });
+  const indexOpen=ref(false);
+  const indexRecursive=ref(false);
+  const indexBusy=ref(false);
+  const indexProgress=ref(0);
+  type IndexReport={files:number;folders:number;bytes:number;duplicateGroups:number;emptyFolders:number|null;updatedAt:number};
+  const indexReport=ref<IndexReport|null>(null);
+  let indexVersion=0;
+  let indexRequest:ReturnType<typeof fileList>|null=null;
+  function cancelIndex(){indexVersion++;indexRequest?.abort();indexRequest=null;indexBusy.value=false;}
+  async function readIndex(){
+    const account=userStore.userInfo?.user_id;if(!account)return;
+    const root=normalizeCid(params.cid),recursive=indexRecursive.value,version=indexVersion;
+    try {const result=await invoke<IndexReport|null>('directory_index_report',{account:String(account),root,recursive});if(version===indexVersion)indexReport.value=result;}
+    catch {message.warning('无法读取本地索引');}
+  }
+  async function buildIndex(){
+    const account=userStore.userInfo?.user_id;if(!account){message.warning('请先登录');return;}
+    const version=++indexVersion,root=normalizeCid(params.cid),recursive=indexRecursive.value;
+    indexBusy.value=true;indexProgress.value=0;indexReport.value=null;
+    const items=new Map<string,{id:string;parent:string;name:string;folder:boolean;size:number;sha1:string}>();
+    const queue=[root],visited=new Set<string>();
+    try {
+      for(let i=0;i<queue.length;i++){
+        const folder=queue[i]!;if(visited.has(folder))continue;visited.add(folder);
+        let offset=0;const seen=new Set<string>();
+        while(version===indexVersion){
+          const method=fileList({cid:folder,show_dir:1,cur:1,limit:1000,offset});indexRequest=method;
+          const res=await method;if(version!==indexVersion)return;
+          let added=0;
+          for(const f of res.data){if(seen.has(f.fid))continue;seen.add(f.fid);added++;
+            const isFolder=String(f.fc)==='0';if(isFolder&&recursive)queue.push(f.fid);
+            items.set(f.fid,{id:String(f.fid),parent:folder,name:f.fn,folder:isFolder,size:Math.max(0,Math.floor(Number(f.fs)||0)),sha1:f.sha1||''});
+          }
+          indexProgress.value=items.size;if(items.size>250000)throw new Error('索引数量超过安全上限');
+          offset+=res.data.length;if(offset>=Number(res.count))break;
+          if(!added||!res.data.length)throw new Error('分页异常');
+        }
+        if(version!==indexVersion)return;
+      }
+      const report=await invoke<IndexReport>('directory_index_replace',{account:String(account),root,recursive,items:[...items.values()]});
+      if(version===indexVersion){indexReport.value=report;message.success('本地索引已更新');}
+    }catch{if(version===indexVersion)message.error('索引未完成，原有索引未主动清除');}
+    finally{if(version===indexVersion){indexBusy.value=false;indexRequest=null;}}
+  }
+  function clearIndex(){const account=userStore.userInfo?.user_id;if(!account)return;dialog.warning({title:'清除本账号本地索引？',content:'只清除本机索引，不删除115云端文件。',positiveText:'清除',negativeText:'取消',onPositiveClick:async()=>{await invoke('directory_index_clear',{account:String(account)});indexReport.value=null;}});}
+  watch(()=>[cid.value,indexRecursive.value,userStore.userInfo?.user_id],()=>{cancelIndex();indexReport.value=null;if(indexOpen.value)void readIndex();});
+  onUnmounted(() => { requestVersion++; cancelListRequest(); cancelIndex(); directoryCache.clear(); });
 
   // 收藏夹面板状态由使用方各自持有（主页 / 弹窗），避免同屏多个实例共享同一份状态互相干扰
   const favoritesCollapsed = defineModel<boolean>('favoritesCollapsed', { default: true });
@@ -677,6 +737,7 @@
   // ============ 选择 ============
 
   function toggleSelect(item: MyFile, multi = false) {
+    if(loading.value)return;
     if (multi) {
       if (selectedItems.value.has(item.fid)) {
         selectedItems.value.delete(item.fid);
@@ -723,6 +784,7 @@
   }
 
   function selectAll() {
+    if(loading.value)return;
     selectedItems.value = new Set(filteredItems.value.map((i) => i.fid));
   }
 
@@ -765,11 +827,13 @@
   }
 
   function handleItemDblClick(item: MyFile) {
+    if(loading.value)return;
     contextMenuState.value.targetItem = item;
     handleOpen();
   }
 
   function handleItemContextMenu(item: MyFile, event: MouseEvent) {
+    if(loading.value)return;
     if (!selectedItems.value.has(item.fid)) {
       toggleSelect(item, false);
     }

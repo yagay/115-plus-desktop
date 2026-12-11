@@ -117,6 +117,7 @@
         </AnimatePresence>
       </div>
     </div>
+    <NModal v-model:show="speedDialog" preset="dialog" title="自定义播放倍速" positive-text="应用" negative-text="取消" @positive-click="applyCustomSpeed"><NInputNumber v-model:value="customSpeed" :min="0.25" :max="5" :step="0.05" /></NModal>
     <VideoListDrawer
       v-model:show="videoListShow"
       v-model:pick-code="pickCode"
@@ -194,6 +195,8 @@
   const loopB=ref<number|null>(null);
   const alwaysOnTop=ref(false);
   const showInfo=ref(false);
+  const speedDialog=ref(false);
+  const customSpeed=ref<number|null>(1);
   const manualHidden=ref(false);
   const videoInfo=computed(()=>videoRef.value ? `${videoRef.value.videoWidth} × ${videoRef.value.videoHeight} · ${rate.value}× · ${Math.round(volume.value*100)}%` : '');
   const moreOptions=computed(()=>[
@@ -565,7 +568,7 @@
             instance.startLoad();
           } else {
             message.error('网络错误，重试次数已用尽，请检查网络连接');
-            waiting.value = false;
+            waiting.value = false; loadingSource=false;
           }
           break;
         case Hls.ErrorTypes.MEDIA_ERROR:
@@ -575,12 +578,12 @@
             instance.recoverMediaError();
           } else {
             message.error('媒体错误，恢复失败');
-            waiting.value = false;
+            waiting.value = false; loadingSource=false;
           }
           break;
         default:
           message.error('无法加载视频');
-          waiting.value = false;
+          waiting.value = false; loadingSource=false;
           break;
       }
     });
@@ -808,6 +811,7 @@
     const index=currentVideoIndex.value>0?currentVideoIndex.value-1:videoList.value.length-1;
     const next=videoList.value[index];if(next)await switchVideo(next);
   };
+  function applyCustomSpeed(){const value=customSpeed.value;if(value===null||!Number.isFinite(value)||value<0.25||value>5){message.warning('无效倍速');return false;}changePlaybackSpeed(value);return true;}
   function handleMore(key:string) {
     switch(key){
       case 'contain':case 'cover':case 'fill':case 'none':fitMode.value=key;break;
@@ -818,11 +822,7 @@
       case 'top':void appWindow.setAlwaysOnTop(!alwaysOnTop.value).then(()=>{alwaysOnTop.value=!alwaysOnTop.value;}).catch(()=>message.warning('窗口置顶失败'));break;
       case 'info':showInfo.value=!showInfo.value;break;
       case 'lock':gestures.cancel();locked.value=true;controlsVisible.value=false;break;
-      case 'speed': {
-        const input=window.prompt('输入播放倍速（0.25–5）',String(rate.value));
-        if(input!==null){const value=Number(input);if(Number.isFinite(value)&&value>=0.25&&value<=5)changePlaybackSpeed(value);else message.warning('无效倍速');}
-        break;
-      }
+      case 'speed':customSpeed.value=rate.value;speedDialog.value=true;break;
     }
   }
 </script>
