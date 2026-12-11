@@ -9,6 +9,7 @@ import { useSettingStoreWithOut } from '@/store/setting';
 import { invoke } from '@tauri-apps/api/core';
 import { createRateLimiter, getBackoffDelay, MAX_RATE_LIMIT_RETRY } from '@/utils/rateLimit';
 import { delay } from 'es-toolkit';
+import { recordDiagnostic } from '@/utils/diagnostics';
 
 export interface ResponseData<T> {
   state: 0 | 1 | boolean;
@@ -103,6 +104,7 @@ export const alovaInst = createAlova({
 
       // 限流自动重试（在通用错误处理之前拦截）
       if (json.code === 20130827 || json.errno === 20130827) {
+        recordDiagnostic('api_rate_limit',20130827);
         const retryCount =
           ((_method.meta as Record<string, unknown> | undefined)?.__rateLimitRetry as number) || 0;
         if (retryCount < MAX_RATE_LIMIT_RETRY) {
@@ -117,6 +119,7 @@ export const alovaInst = createAlova({
       }
 
       if (!json.state) {
+        recordDiagnostic('api_error',Number(json.code));
         if (json.code === 40199002) {
           message.error('二维码已失效，请重新扫码');
         } else if (json.code === 40140116 || json.code === 40140119) {
@@ -132,7 +135,7 @@ export const alovaInst = createAlova({
       return json;
     },
     onError: (err, _method) => {
-      if ((err as {name?:string})?.name !== 'AbortError') message.error('网络请求失败，请重试');
+      if ((err as {name?:string})?.name !== 'AbortError') {recordDiagnostic('api_error');message.error('网络请求失败，请重试');}
       throw err;
     },
     onComplete: async (_method) => {

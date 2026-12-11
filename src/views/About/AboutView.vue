@@ -24,7 +24,7 @@
       </NDescriptionsItem>
       <NDescriptionsItem label="开源协议">MIT License</NDescriptionsItem>
       <NDescriptionsItem label="项目地址">
-        <NButton text @click="openUrl('https://github.com/lvzhenbo/115-plus-desktop')">
+        <NButton text @click="openUrl('https://github.com/yagay/115-plus-desktop')">
           <template #icon>
             <NIcon>
               <GithubOutlined />
@@ -42,7 +42,8 @@
         </template>
         检查更新
       </NButton>
-      <NButton @click="openUrl('https://github.com/lvzhenbo/115-plus-desktop/issues')">
+      <NButton @click="exportDiagnostics">复制诊断报告</NButton>
+      <NButton @click="openUrl('https://github.com/yagay/115-plus-desktop/issues')">
         <template #icon>
           <NIcon><ExclamationCircleOutlined /></NIcon>
         </template>
@@ -86,6 +87,9 @@
 
   const { isChecking, checkForUpdate } = useCheckUpdate();
 
+  const message=useMessage();
+  const {copy}=useClipboard();
+  async function exportDiagnostics(){try{const report=await invoke<string>('diagnostic_export');await copy(report);message.success('已复制本次会话诊断报告（不含账号、文件名或链接）');}catch{message.error('复制诊断报告失败');}}
   const appVersion = ref('');
   const tauriVersion = ref('');
 

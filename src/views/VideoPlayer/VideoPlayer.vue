@@ -137,6 +137,7 @@
   import type { MyFile } from '@/api/types/file';
   import { saveVideoHistory, videoHistory, videoPlayUrl, videoSubtitle } from '@/api/video';
   import { fileList } from '@/api/file';
+  import { recordDiagnostic } from '@/utils/diagnostics';
   import type { SubtitleItem } from '@/api/types/video';
   import { type SelectOption } from 'naive-ui';
   import CustomLoader from './customLoader';
@@ -194,6 +195,7 @@
   const miniMode=ref(false);
   const prefetched=new Map<string,{at:number;urls:VideoURL[]}>();
   let prefetching='';
+  const prefetchAttempts=new Map<string,number>();
   let savedAt=0;
   let lastSaved=-1;
   const fitMode=ref<'contain'|'cover'|'fill'|'none'>('contain');
@@ -415,7 +417,7 @@
       await nextTick();
       if(version===playbackVersion && subtitleEnabled.value) subtitleLayerRef.value?.loadSubtitle();
     } catch {
-      if(version===playbackVersion) { loadingSource=false; waiting.value=false; message.error('视频加载失败，请重新选择视频重试'); }
+      if(version===playbackVersion) { recordDiagnostic('player_source_error');loadingSource=false; waiting.value=false; message.error('视频加载失败，请重新选择视频重试'); }
     }
   }
   const handleChangeVideo=async(value:string)=>{
@@ -492,8 +494,9 @@
 
   async function prefetchNext(){
     const next=videoList.value[currentVideoIndex.value+1];
-    if(!next?.pc||prefetching===next.pc||prefetched.has(next.pc))return;
-    const pc=next.pc;prefetching=pc;
+    if(!next?.pc||prefetching===next.pc||prefetched.has(next.pc)||Date.now()-(prefetchAttempts.get(next.pc)||0)<120000)return;
+    const pc=next.pc;prefetching=pc;prefetchAttempts.set(pc,Date.now());
+    if(prefetchAttempts.size>100){const first=prefetchAttempts.keys().next().value;if(first!==undefined)prefetchAttempts.delete(first);}
     try{const res=await videoPlayUrl({pick_code:pc});if(res.data.video_url?.length){prefetched.clear();prefetched.set(pc,{at:Date.now(),urls:res.data.video_url});}}
     catch{/* optional preloading must never block current playback */}
     finally{if(prefetching===pc)prefetching='';}
@@ -596,7 +599,7 @@
             );
             instance.startLoad();
           } else {
-            void refreshPlaybackSource(instance,version);
+            recordDiagnostic('player_network_error');void refreshPlaybackSource(instance,version);
           }
           break;
         case Hls.ErrorTypes.MEDIA_ERROR:

@@ -38,6 +38,7 @@ use tauri_plugin_window_state::StateFlags;
 
 mod api_gate;
 mod directory_index;
+mod diagnostics;
 mod download;
 mod proxy;
 mod subtitle;
@@ -199,6 +200,8 @@ pub fn run() {
             directory_index::directory_index_replace,
             directory_index::directory_index_report,
             directory_index::directory_index_clear,
+            diagnostics::diagnostic_record,
+            diagnostics::diagnostic_export,
             // 代理
             proxy::proxy_set_config,
             proxy::proxy_get_effective,

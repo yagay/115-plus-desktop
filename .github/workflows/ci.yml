@@ -37,6 +37,9 @@ jobs:
           runtime: node@lts
           cache: true
 
+      - name: File filter unit tests
+        run: node --experimental-strip-types --test tests/file-filter.test.mjs
+
       - name: install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
