@@ -1,4 +1,4 @@
-import type { MyFile, SortField, FileListRequestParams } from '@/api/types/file';
+import type { MyFile, SortField, FileListRequestParams, FileSearchRequestParams } from '@/api/types/file';
 
 export type FileKind = 'folder' | 'video' | 'image' | 'audio' | 'document' | 'archive' | 'app' | 'book' | 'other';
 export interface FileFilter {
@@ -138,38 +138,73 @@ export function seededShuffle<T>(items: T[], seed: number): T[] {
 }
 
 export type OfficialFilterPlan = {
-  key: string;
-  query: Pick<FileListRequestParams,'type'|'suffix'|'star'|'cur'|'show_dir'|'stdir'|'nf'>;
-  validation: FileFilter;
-  code: number;
+  key:string;
+  query:Pick<FileListRequestParams,'type'|'suffix'|'star'|'cur'|'show_dir'|'stdir'|'nf'>;
+  validation:FileFilter;
+  code:number;
 };
-
-/**
- * /open/ufile/files accepts a single type or suffix; suffix takes precedence.
- * star=0 means ALL, never "unstarred". Use one selective predicate, then apply
- * the full original filter locally. Do not narrow directory traversal or hide
- * navigation folders. A complete snapshot can satisfy any later filter.
- */
-export function planOfficialFilter(f:FileFilter):OfficialFilterPlan|null {
-  if(!f.preferOfficial||f.recursive||f.keepFolders)return null;
-  const suffixes=[...new Set(words(f.suffixes).map(s=>s.replace(/^\./,'')).filter(Boolean))];
-  const onlyKind=f.kinds.length===1?f.kinds[0]:undefined;
+/** Official list API supports flat recursion and one type OR suffix per request.
+ * OR selections are unions; positive star is combined with each query.
+ * Broad queries are necessary for unknown file kinds or navigation folders.
+ * No automatic walk of every child directory. */
+export function planOfficialFilters(f:FileFilter):OfficialFilterPlan[] {
+  const recursive=f.recursive;
+  const cur=recursive?0:1;
+  const make=(query:OfficialFilterPlan['query'],validation:Partial<FileFilter>,code:number):OfficialFilterPlan=>({
+    key:JSON.stringify(query),query,validation:normalizeFilter(validation),code
+  });
+  const broad={cur,show_dir:1,stdir:1,nf:0};
+  const files={cur,show_dir:0,stdir:0,nf:0};
+  const star=f.preferOfficial&&f.star==='yes'?{star:1}:{};
+  const starValidation:Partial<FileFilter>=f.preferOfficial&&f.star==='yes'?{star:'yes'}:{};
+  const rawSuffixes=[...new Set(words(f.suffixes).map(s=>s.replace(/^\./,'')).filter(Boolean))];
+  const suffixes=rawSuffixes.filter(s=>/^[a-z0-9_+-]{1,32}$/.test(s));
   const typeMap:Partial<Record<FileKind,number>>={document:1,image:2,audio:3,video:4,archive:5,app:6,book:7};
-  const fileOnly={cur:1,show_dir:0,stdir:0,nf:0};
-  if(onlyKind==='folder')return {key:'folder',query:{cur:1,show_dir:1,nf:1},validation:normalizeFilter({kinds:['folder']}),code:1};
-  if(suffixes.length===1 && /^[a-z0-9_+-]{1,32}$/.test(suffixes[0]!)){
-    const suffix=suffixes[0]!;
-    return {key:'suffix:'+suffix,query:{...fileOnly,suffix},validation:normalizeFilter({suffixes:suffix}),code:2};
+  const needsFolders=f.kinds.includes('folder')||(!f.kinds.length&&!rawSuffixes.length&&!f.qualities.length&&f.minSize===null&&f.maxSize===null&&f.minMinutes===null&&f.maxMinutes===null);
+  const folderQuery=make({...broad,nf:1,...star},{kinds:['folder'],...starValidation},1);
+  if(!f.preferOfficial)return [make(recursive&&!needsFolders?files:broad,{},0)];
+  // Preserve explicit navigation folders; their star and other conditions do not apply.
+  if(f.keepFolders&&!recursive)return [make(broad,{},0)];
+  if(rawSuffixes.length && rawSuffixes.length===suffixes.length && suffixes.length<=12)
+    return suffixes.map(s=>make({...files,suffix:s,...star},{suffixes:s,...starValidation},2));
+  if(f.kinds.length && !f.kinds.includes('other')){
+    const plans:OfficialFilterPlan[]=[];
+    for(const k of new Set(f.kinds)){
+      if(k==='folder'){plans.push(folderQuery);continue;}
+      const type=typeMap[k];
+      if(type)plans.push(make({...files,type,...star},{kinds:[k],...starValidation},3));
+    }
+    if(plans.length)return plans;
   }
-  const type=onlyKind?typeMap[onlyKind]:undefined;
-  if(type)return {key:'type:'+type,query:{...fileOnly,type},validation:normalizeFilter({kinds:[onlyKind!]}),code:3};
-  if(f.star==='yes')return {key:'star',query:{cur:1,show_dir:1,stdir:1,star:1,nf:0},validation:normalizeFilter({star:'yes'}),code:4};
-  return null;
+  return [make({...((recursive&&!needsFolders)?files:broad),...star},starValidation,star.star?4:0)];
+}
+export function planOfficialFilter(f:FileFilter):OfficialFilterPlan|null {
+  const plans=planOfficialFilters(f);
+  return plans.length===1&&plans[0]!.code!==0?plans[0]!:null;
 }
 export function validateOfficialPage(items:MyFile[],plan:OfficialFilterPlan):boolean {
   return items.every(item=>matchesFile(item,plan.validation));
 }
-
+/** Search is only safe when all remaining predicates can use search metadata.
+ * Search lacks quality, duration, star and tag names; never substitute zero.
+ * Search dates have unspecified timestamp semantics, so only explicit search dates are pushed down. */
+export function planOfficialSearch(f:FileFilter):Omit<FileSearchRequestParams,'cid'|'limit'|'offset'>|null{
+  if(!f.preferOfficial||!f.recursive||f.keepFolders||f.star!=='all'||f.label||f.qualities.length||f.minMinutes!==null||f.maxMinutes!==null||f.kinds.length>1)return null;
+  const keyword=words(f.include)[0];
+  if(!keyword)return null;
+  const suffixes=[...new Set(words(f.suffixes).map(s=>s.replace(/^\./,'')).filter(Boolean))];
+  const kind=f.kinds[0];
+  const map:Partial<Record<FileKind,1|2|3|4|5|6>>={document:1,image:2,audio:3,video:4,archive:5,app:6};
+  return {search_value:keyword,...(kind==='folder'?{fc:1}:kind&&kind!=='other'?{fc:2}:{}),...(suffixes.length===1?{suffix:suffixes[0]!}:kind&&map[kind]?{type:map[kind]}:{})};
+}
+/** Bounds and progress guards are deliberately separate from server counts. */
+export function nextFilterOffset(offset:number,length:number,total:number,added:number):number|null {
+  if(!Number.isSafeInteger(total)||total<0||!Number.isSafeInteger(length)||length<0)throw new Error('invalid pagination');
+  if(length===0){if(offset>=total)return null;throw new Error('empty page before end');}
+  if(added===0)throw new Error('repeated page');
+  const next=offset+length;
+  return next>=total?null:next;
+}
 
 export interface FilterPreset { id: string; name: string; filter: FileFilter }
 export interface FilterChip { key: string; label: string; patch: Partial<FileFilter> }

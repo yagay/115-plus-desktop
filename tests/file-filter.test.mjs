@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyFilter, normalizeFilter, matchesFile, seededShuffle, activeFilterCount, planOfficialFilter, validateOfficialPage, filterChips, quickKindFilter, clearFilterConditions, mergeFilterDraft } from '../src/components/FileExplorer/fileFilter.ts';
+import { emptyFilter, normalizeFilter, matchesFile, seededShuffle, activeFilterCount, planOfficialFilter, planOfficialFilters, planOfficialSearch, nextFilterOffset, validateOfficialPage, filterChips, quickKindFilter, clearFilterConditions, mergeFilterDraft } from '../src/components/FileExplorer/fileFilter.ts';
 const video={fid:'1',fc:'1',fn:'Example.MP4',ico:'mp4',fs:2*1024**3,isv:1,def:4,def2:4,play_long:120,ism:'0',fl:[]};
 test('size boundaries and combination',()=>{
   const filter={...emptyFilter(),kinds:['video'],minSize:2,maxSize:2,include:'example',suffixes:'MP4'};
@@ -41,8 +41,23 @@ test('official suffix, folder and positive star',()=>{
  assert.equal(planOfficialFilter(normalizeFilter({star:'yes'})).query.star,1);
  assert.equal(planOfficialFilter(normalizeFilter({star:'no'})),null);
 });
-test('ambiguous or traversal filters are not narrowed on server',()=>{
- for(const f of [{kinds:['video','image']},{suffixes:'mp4 mkv'},{recursive:true,kinds:['video']},{keepFolders:true,kinds:['video']},{preferOfficial:false,kinds:['video']}])assert.equal(planOfficialFilter(normalizeFilter(f)),null);
+test('official recursion and OR queries',()=>{
+ const plans=planOfficialFilters(normalizeFilter({recursive:true,kinds:['video','image'],star:'yes'}));
+ assert.deepEqual(plans.map(p=>p.query.type),[4,2]);assert.ok(plans.every(p=>p.query.cur===0&&p.query.show_dir===0&&p.query.star===1));
+ assert.deepEqual(planOfficialFilters(normalizeFilter({suffixes:'mp4 mkv'})).map(p=>p.query.suffix),['mp4','mkv']);
+ assert.equal(planOfficialFilters(normalizeFilter({keepFolders:true,kinds:['video']}))[0].code,0);
+ assert.equal(planOfficialFilters(normalizeFilter({preferOfficial:false,recursive:true,kinds:['video']}))[0].query.cur,0);
+});
+test('recursive search only uses compatible metadata',()=>{
+ assert.equal(planOfficialSearch(normalizeFilter({recursive:true,include:'sample name',kinds:['video']})).search_value,'sample');
+ assert.equal(planOfficialSearch(normalizeFilter({recursive:true,include:'sample',qualities:[4]})),null);
+ assert.equal(planOfficialSearch(normalizeFilter({recursive:true,include:'sample',star:'yes'})),null);
+});
+test('pagination cannot spin on empty or repeated pages',()=>{
+ assert.equal(nextFilterOffset(0,1000,1001,1000),1000);
+ assert.equal(nextFilterOffset(1000,1,1001,1),null);
+ assert.throws(()=>nextFilterOffset(1000,0,1001,0));
+ assert.throws(()=>nextFilterOffset(1000,1000,2000,0));
 });
 test('prefer official is on for existing saved settings',()=>assert.equal(normalizeFilter({}).preferOfficial,true));
 

@@ -95,7 +95,7 @@
             <div class="flex flex-col gap-2"><NSelect v-model:value="draft.star" :options="stars" size="small"/><NInput v-model:value="draft.label" placeholder="文件标签名称" clearable size="small"/></div>
           </NCollapseItem>
           <NCollapseItem title="高级选项" name="advanced">
-            <div class="flex flex-col gap-2"><NCheckbox v-model:checked="draft.preferOfficial">优先使用115官方接口</NCheckbox><NCheckbox v-model:checked="draft.recursive">包含子文件夹</NCheckbox><NCheckbox v-model:checked="draft.keepFolders" :disabled="draft.recursive">保留导航文件夹</NCheckbox><NText depth="3" class="text-xs">递归扫描可能增加请求量。大小条件不统计文件夹总大小。</NText></div>
+            <div class="flex flex-col gap-2"><NCheckbox v-model:checked="draft.preferOfficial">优先使用115官方接口</NCheckbox><NCheckbox v-model:checked="draft.recursive">包含子文件夹</NCheckbox><NCheckbox v-model:checked="draft.keepFolders" :disabled="draft.recursive">保留导航文件夹</NCheckbox><NText depth="3" class="text-xs">子目录使用官方递归列表，不逐个访问文件夹。后台分批显示结果；文件大小及画质等由本地补充。</NText></div>
           </NCollapseItem>
           <NCollapseItem title="筛选预设" name="presets">
             <div class="flex flex-col gap-2">
