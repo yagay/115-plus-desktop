@@ -47,6 +47,7 @@
       <NButton size="tiny" quaternary @click="applyFilter(emptyFilter())">清除全部</NButton>
       <NText v-if="filterScanning" depth="3">已扫描 {{ scanCount }} 项 / {{ scanFolders }} 个目录</NText>
       <NText v-else-if="filterResultCount!==null" depth="3">匹配 {{ filterResultCount }} / {{ filterSourceCount }} 项</NText>
+      <NTag v-if="filterEngine" size="small" :type="filterEngine==='fallback'?'warning':'default'">{{ filterEngine==='official'?'官方接口＋本地核验':filterEngine==='fallback'?'官方接口回退：本地筛选':'本地筛选' }}</NTag>
       <NButton v-if="filterScanning" size="tiny" @click="cancelFilterScan">停止扫描</NButton>
       <NText v-if="filterNotice" type="warning">{{ filterNotice }}</NText>
       <NButton v-if="filterNotice && !filterScanning" size="tiny" @click="() => getFileList()">重新扫描</NButton>
@@ -160,7 +161,7 @@
 <script setup lang="ts">
   import ExplorerFilter from './components/ExplorerFilter/ExplorerFilter.vue';
   import { recordDiagnostic } from '@/utils/diagnostics';
-  import { emptyFilter, normalizeFilter, activeFilterCount, filterSummary, matchesFile, sortFiltered, seededShuffle, type FileFilter } from './fileFilter';
+  import { emptyFilter, normalizeFilter, activeFilterCount, filterSummary, matchesFile, sortFiltered, seededShuffle, planOfficialFilter, validateOfficialPage, type OfficialFilterPlan, type FileFilter } from './fileFilter';
   import type { PaginationProps } from 'naive-ui';
   import { fileDetail, fileList, fileSearch, deleteFile } from '@/api/file';
   import type {
@@ -273,13 +274,16 @@
   const filterNotice = ref('');
   const filterResultCount=ref<number|null>(null);
   const filterSourceCount=ref<number|null>(null);
+  const filterEngine=ref<'official'|'local'|'fallback'|null>(null);
+  const rejectedPlans=new Map<string,number>();
   const filteredCache = shallowRef<MyFile[] | null>(null);
   // 完整目录快照与筛选结果分离，修改条件不重复扫描。仅缓存当前会话，限量及过期保护。
   const directoryCache = new Map<string, {items: MyFile[]; path: Path[]; sort: SortConfig; at: number}>();
   const randomSort=ref(false);
   let shuffleSeed=Date.now();
   const localMode=computed(()=>!!filterCount.value || randomSort.value);
-  const cacheKey = () => JSON.stringify([userStore.userInfo?.user_id, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder]);
+  const cacheKey = (plan:OfficialFilterPlan|null=null) => JSON.stringify([userStore.userInfo?.user_id, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder,plan?.key||'full']);
+  const selectedOfficialPlan=()=>{const plan=planOfficialFilter(filterConfig.value);return plan && Date.now()-(rejectedPlans.get(cacheKey(plan))||0)>120000 ? plan:null;};
   let activeListRequest: ReturnType<typeof fileList> | null = null;
   function cancelListRequest() {
     const previous=activeListRequest;
@@ -483,17 +487,19 @@
     void getFileList(true);
   }
 
-  async function scanFilteredDirectory(version: number) {
+  async function scanFilteredDirectory(version: number, plan:OfficialFilterPlan|null, fallback=false) {
     const config = { ...filterConfig.value };
     const rootCid = normalizeCid(params.cid);
     const queue = [rootCid];
     const visited = new Set<string>();
     const matched = new Map<string, MyFile>();
-    const key = cacheKey();
+    const key = cacheKey(plan);
     const batchSize = 1000;
-    // Never narrow the source by unverified server-side filters. Use a complete directory snapshot.
     const query:FileListRequestParams = { ...params, offset:0,limit:batchSize,cur:1,show_dir:1,nf:0 };
-    delete query.type; delete query.suffix; delete query.star;
+    delete query.type;delete query.suffix;delete query.star;delete query.stdir;
+    if(plan)Object.assign(query,plan.query);
+    filterEngine.value=plan?'official':fallback?'fallback':'local';
+    if(plan)recordDiagnostic('filter_official_start',plan.code);
     recordDiagnostic('filter_scan_start',activeFilterCount(config));
     filterScanning.value = true;
     scanCount.value = 0;
@@ -514,6 +520,7 @@
           if (version !== requestVersion) return;
           if (!Array.isArray(response.data) || !Number.isFinite(Number(response.count)) || Number(response.count)<0) throw new Error('文件列表响应异常');
           recordDiagnostic('filter_page_count',response.data.length);
+          if(plan && !validateOfficialPage(response.data,plan))throw new Error('官方筛选返回不匹配的项目');
           if (folder === rootCid && offset === 0) {
             path.value = (response.path||[]).map(item => ({...item,cid:normalizeCid(item.cid)}));
             if (settingStore.generalSetting.customOrder === 0) {
@@ -538,6 +545,9 @@
       }
       if (version !== requestVersion) return;
       const items = Array.from(matched.values());
+      // An empty official result may mean an unsupported parameter. Confirm with an unrestricted scan.
+      if(plan && !items.length)throw new Error('官方筛选空结果，需要本地核验');
+      if(plan)recordDiagnostic('filter_official_success',items.length);
       if (items.length <= 50000) {
         directoryCache.delete(key);
         directoryCache.set(key,{items,path:[...path.value],sort:{...sortConfig.value},at:Date.now()});
@@ -546,6 +556,14 @@
       applySnapshot(items);
     } catch (error) {
       if (version !== requestVersion) return;
+      const code=Number((error as {code?:number;errno?:number})?.code ?? (error as {errno?:number})?.errno);
+      if(plan && ![911,20130827,40140116,40140119,40140121,40140125,429].includes(code)){
+        rejectedPlans.set(key,Date.now());
+        if(rejectedPlans.size>32){const first=rejectedPlans.keys().next().value;if(first!==undefined)rejectedPlans.delete(first);}
+        recordDiagnostic('filter_official_fallback',plan.code);
+        await scanFilteredDirectory(version,null,true);
+        return;
+      }
       recordDiagnostic('filter_error',scanCount.value);
       console.warn('文件筛选扫描未完成');
       filterNotice.value = '扫描未完成，未显示不完整结果；请重新扫描。';
@@ -569,13 +587,18 @@
     loading.value = true;
     filterScanning.value = false;
     filterNotice.value = '';
-    filterSourceCount.value=null;filterResultCount.value=null;
+    filterSourceCount.value=null;filterResultCount.value=null;filterEngine.value=null;
     filteredCache.value = null;
     clearSelection();
     contextMenuState.value = { visible:false,x:0,y:0,targetItem:null };
     if (localMode.value && !isSearching.value) {
-      const cached = directoryCache.get(cacheKey());
+      const plan=selectedOfficialPlan();
+      // Full snapshots are authoritative and reusable across all conditions.
+      const full=directoryCache.get(cacheKey());
+      const fullValid=!!full && Date.now()-full.at<120000;
+      const cached=fullValid?full:plan?directoryCache.get(cacheKey(plan)):undefined;
       if (reuseCache && cached && Date.now()-cached.at < 120000) {
+        filterEngine.value=fullValid?'local':'official';
         path.value = cached.path;
         if (settingStore.generalSetting.customOrder === 0) sortConfig.value = cached.sort;
         recordDiagnostic('filter_cache_hit',cached.items.length);
@@ -583,7 +606,7 @@
         finally {loading.value=false;}
         return;
       }
-      await scanFilteredDirectory(version);
+      await scanFilteredDirectory(version,plan);
       return;
     }
     try {

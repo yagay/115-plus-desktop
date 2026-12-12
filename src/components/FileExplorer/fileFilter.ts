@@ -1,4 +1,4 @@
-import type { MyFile, SortField } from '@/api/types/file';
+import type { MyFile, SortField, FileListRequestParams } from '@/api/types/file';
 
 export type FileKind = 'folder' | 'video' | 'image' | 'audio' | 'document' | 'archive' | 'app' | 'book' | 'other';
 export interface FileFilter {
@@ -20,19 +20,20 @@ export interface FileFilter {
   label: string;
   recursive: boolean;
   keepFolders: boolean;
+  preferOfficial: boolean;
 }
 export const emptyFilter = (): FileFilter => ({
   kinds: [], minSize: null, maxSize: null, sizeUnit: 'GB', include: '', exclude: '',
   suffixes: '', qualities: [], minMinutes: null, maxMinutes: null,
   uploadedFrom: '', uploadedTo: '', modifiedFrom: '', modifiedTo: '',
-  star: 'all', label: '', recursive: false, keepFolders: false,
+  star: 'all', label: '', recursive: false, keepFolders: false, preferOfficial: true,
 });
 export function normalizeFilter(raw: Partial<FileFilter> | null | undefined): FileFilter {
   const d=emptyFilter(),r=raw||{};
   const validKinds=new Set<FileKind>(['folder','video','image','audio','document','archive','app','book','other']);
   const numeric=(v:unknown):number|null=>{if(v===null||v===undefined||v==='')return null;const n=Number(v);return Number.isFinite(n)&&n>=0?n:null;};
   const str=(v:unknown)=>typeof v==='string'?v:'';
-  return {...d,kinds:Array.isArray(r.kinds)?r.kinds.filter(k=>validKinds.has(k)):[],qualities:Array.isArray(r.qualities)?r.qualities.map(Number).filter(n=>[1,2,3,4,5,100].includes(n)):[],minSize:numeric(r.minSize),maxSize:numeric(r.maxSize),minMinutes:numeric(r.minMinutes),maxMinutes:numeric(r.maxMinutes),sizeUnit:r.sizeUnit==='MB'?'MB':'GB',include:str(r.include),exclude:str(r.exclude),suffixes:str(r.suffixes),uploadedFrom:str(r.uploadedFrom),uploadedTo:str(r.uploadedTo),modifiedFrom:str(r.modifiedFrom),modifiedTo:str(r.modifiedTo),label:str(r.label),star:r.star==='yes'||r.star==='no'?r.star:'all',recursive:r.recursive===true,keepFolders:r.keepFolders===true};
+  return {...d,kinds:Array.isArray(r.kinds)?r.kinds.filter(k=>validKinds.has(k)):[],qualities:Array.isArray(r.qualities)?r.qualities.map(Number).filter(n=>[1,2,3,4,5,100].includes(n)):[],minSize:numeric(r.minSize),maxSize:numeric(r.maxSize),minMinutes:numeric(r.minMinutes),maxMinutes:numeric(r.maxMinutes),sizeUnit:r.sizeUnit==='MB'?'MB':'GB',include:str(r.include),exclude:str(r.exclude),suffixes:str(r.suffixes),uploadedFrom:str(r.uploadedFrom),uploadedTo:str(r.uploadedTo),modifiedFrom:str(r.modifiedFrom),modifiedTo:str(r.modifiedTo),label:str(r.label),star:r.star==='yes'||r.star==='no'?r.star:'all',recursive:r.recursive===true,keepFolders:r.keepFolders===true,preferOfficial:r.preferOfficial!==false};
 }
 export const kindOptions: { label: string; value: FileKind }[] = [
   {label:'文件夹',value:'folder'}, {label:'视频',value:'video'}, {label:'图片',value:'image'},
@@ -49,7 +50,7 @@ const groups: Partial<Record<FileKind, string[]>> = {
   book: 'epub mobi azw azw3 djvu fb2'.split(' '),
 };
 const words = (s: string) => s.toLowerCase().split(/[\s,，;；]+/).filter(Boolean);
-const extension = (f: MyFile) => {const name=String(f.fn||'');return String(f.ico || (name.includes('.')?name.split('.').pop():'') || '').toLowerCase().replace(/^\./,'');};
+const extension = (f: MyFile) => {const name=String(f.fn||'');return String((name.includes('.')?name.split('.').pop():'') || f.ico || '').toLowerCase().replace(/^\./,'');};
 export function fileKind(f: MyFile): FileKind {
   if (String(f.fc) === '0') return 'folder';
   if (Number(f.isv) === 1) return 'video';
@@ -134,4 +135,37 @@ export function seededShuffle<T>(items: T[], seed: number): T[] {
   const out=[...items];let state=seed>>>0;
   for(let i=out.length-1;i>0;i--){state=(Math.imul(state,1664525)+1013904223)>>>0;const j=Math.floor(state/4294967296*(i+1));const item=out[i]!;out[i]=out[j]!;out[j]=item;}
   return out;
+}
+
+export type OfficialFilterPlan = {
+  key: string;
+  query: Pick<FileListRequestParams,'type'|'suffix'|'star'|'cur'|'show_dir'|'stdir'|'nf'>;
+  validation: FileFilter;
+  code: number;
+};
+
+/**
+ * /open/ufile/files accepts a single type or suffix; suffix takes precedence.
+ * star=0 means ALL, never "unstarred". Use one selective predicate, then apply
+ * the full original filter locally. Do not narrow directory traversal or hide
+ * navigation folders. A complete snapshot can satisfy any later filter.
+ */
+export function planOfficialFilter(f:FileFilter):OfficialFilterPlan|null {
+  if(!f.preferOfficial||f.recursive||f.keepFolders)return null;
+  const suffixes=[...new Set(words(f.suffixes).map(s=>s.replace(/^\./,'')).filter(Boolean))];
+  const onlyKind=f.kinds.length===1?f.kinds[0]:undefined;
+  const typeMap:Partial<Record<FileKind,number>>={document:1,image:2,audio:3,video:4,archive:5,app:6,book:7};
+  const fileOnly={cur:1,show_dir:0,stdir:0,nf:0};
+  if(onlyKind==='folder')return {key:'folder',query:{cur:1,show_dir:1,nf:1},validation:normalizeFilter({kinds:['folder']}),code:1};
+  if(suffixes.length===1 && /^[a-z0-9_+-]{1,32}$/.test(suffixes[0]!)){
+    const suffix=suffixes[0]!;
+    return {key:'suffix:'+suffix,query:{...fileOnly,suffix},validation:normalizeFilter({suffixes:suffix}),code:2};
+  }
+  const type=onlyKind?typeMap[onlyKind]:undefined;
+  if(type)return {key:'type:'+type,query:{...fileOnly,type},validation:normalizeFilter({kinds:[onlyKind!]}),code:3};
+  if(f.star==='yes')return {key:'star',query:{cur:1,show_dir:1,stdir:1,star:1,nf:0},validation:normalizeFilter({star:'yes'}),code:4};
+  return null;
+}
+export function validateOfficialPage(items:MyFile[],plan:OfficialFilterPlan):boolean {
+  return items.every(item=>matchesFile(item,plan.validation));
 }

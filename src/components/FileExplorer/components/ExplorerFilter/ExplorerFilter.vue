@@ -99,6 +99,7 @@
       </div>
     </div>
     <div class="flex flex-wrap items-center gap-2 mt-3">
+      <NCheckbox v-model:checked="draft.preferOfficial">优先使用115官方接口筛选</NCheckbox>
       <NCheckbox v-model:checked="draft.recursive">包含子文件夹（可能需要较多请求）</NCheckbox>
       <NCheckbox v-model:checked="draft.keepFolders" :disabled="draft.recursive">保留导航文件夹</NCheckbox>
       <div class="flex-1"/>
@@ -106,6 +107,6 @@
       <NButton size="small" type="primary" @click="apply">应用筛选</NButton>
     </div>
     <NText v-if="filterSummary(draft).length" depth="3" class="text-xs">{{ filterSummary(draft).join(' · ') }}</NText>
-    <div class="text-xs opacity-70 mt-1">高级条件仅匹配有对应元数据的文件；大小条件不统计文件夹总大小。</div>
+    <div class="text-xs opacity-70 mt-1">官方接口优先处理单一类型、后缀或星标，其他条件由本地补充；多条件结果会再次核验。包含子目录或保留导航文件夹时采用完整目录扫描。大小条件不统计文件夹总大小。</div>
   </NEl>
 </template>
