@@ -112,6 +112,7 @@ fn bind_log_level_to_setting_store<R: tauri::Runtime, M: Manager<R>>(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[allow(deprecated)]
 pub fn run() {
+    diagnostics::install_panic_hook();
     let log_file_name = ZonedDateTime::now()
         .strftime("%Y-%m-%d_%H-%M-%S")
         .to_string();
@@ -163,6 +164,7 @@ pub fn run() {
         })
         // ---- 应用初始化 ----
         .setup(|app| {
+            diagnostics::init(app.handle());
             bind_log_level_to_setting_store(app)?;
             log::info!("应用启动，版本={}", app.package_info().version);
 
@@ -190,6 +192,7 @@ pub fn run() {
             download::init(app).map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
             tray::create(app.handle())?;
 
+            diagnostics::record("app_ready",None);
             log::info!("应用初始化完成");
             Ok(())
         })
@@ -202,6 +205,9 @@ pub fn run() {
             directory_index::directory_index_clear,
             diagnostics::diagnostic_record,
             diagnostics::diagnostic_export,
+            diagnostics::diagnostic_status,
+            diagnostics::diagnostic_save,
+            diagnostics::diagnostic_open_folder,
             // 代理
             proxy::proxy_set_config,
             proxy::proxy_get_effective,
@@ -252,6 +258,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| panic!("Tauri 应用运行失败：{}", err))
         .run(|_app, event| {
+            if matches!(&event,RunEvent::Exit){diagnostics::record("app_exit",None);}
             if let RunEvent::ExitRequested { code, api, .. } = event {
                 // code=None  → 系统快捷键（Cmd+Q / Alt+F4）→ 阻止，窗口已隐藏
                 // code=0     → 前端 exit(0) → 托盘确认退出 → 放行

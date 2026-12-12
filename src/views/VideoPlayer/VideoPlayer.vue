@@ -375,6 +375,7 @@
   }
 
   async function switchVideo(next:MyFile) {
+    recordDiagnostic('player_switch',undefined,'playback');
     void saveProgress(true);
     gestures.cancel();
     pauseHistorySave();
@@ -515,7 +516,7 @@
       videoUrlList.value=urls;resolutions.value=urls.map(item=>({label:item.title,value:item.definition_n}));
       currentResolution.value=selected.definition_n;
       loadVideo(selected.url,time,wasPlaying);
-    }catch{if(version===playbackVersion && hls===instance){loadingSource=false;waiting.value=false;message.error('播放地址刷新失败');}}
+    }catch{if(version===playbackVersion && hls===instance){loadingSource=false;waiting.value=false;recordDiagnostic('player_refresh_error',undefined,'playback');message.error('播放地址刷新失败');}}
   }
 
   // 加载视频
@@ -587,6 +588,7 @@
 
     instance.on(Hls.Events.ERROR, (_event, data) => {
       if(hls!==instance||version!==playbackVersion)return;
+      recordDiagnostic('player_hls_error',data.fatal?1:0,'playback');
       console.warn('[HLS Error]', data.type, data.details, data.fatal);
       if (!data.fatal) return;
 

@@ -1,3 +1,4 @@
+import { recordDiagnostic } from '@/utils/diagnostics';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { addFolder } from '@/api/file';
@@ -228,6 +229,7 @@ const getErrorMessage = (error: unknown) => {
 };
 
 const logUploadManagerError = (message: string, error: unknown) => {
+  recordDiagnostic('upload_error',undefined,'upload');
   console.error(message, error);
 };
 
@@ -538,6 +540,7 @@ export const useUploadManager = createSharedComposable(() => {
   };
 
   const uploadFiles = async (files: LocalUploadFileInput[], targetCid: string) => {
+    recordDiagnostic('upload_command',files.length,'upload');
     ensureNoBatchActionInFlight();
     await invokeUploadCommand('upload_enqueue_files', { files, targetCid });
   };

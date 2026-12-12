@@ -1,3 +1,4 @@
+import { recordDiagnostic } from '@/utils/diagnostics';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { fileDownloadUrl, fileList } from '@/api/file';
@@ -146,6 +147,7 @@ const isFolderCollectionAbortedError = (error: unknown) =>
   error instanceof Error && error.message === FOLDER_COLLECTION_ABORTED;
 
 const logDownloadManagerError = (message: string, error: unknown) => {
+  recordDiagnostic('download_error',undefined,'download');
   console.error(message, error);
 };
 
@@ -503,6 +505,7 @@ export const useDownloadManager = createSharedComposable(() => {
    *   不传则使用设置中的 downloadPath
    */
   const download = async (file: MyFile, targetPath?: string) => {
+    recordDiagnostic('download_command',1,'download');
     const downloadPath = settingStore.downloadSetting.downloadPath;
 
     if (file.fc === '0') {

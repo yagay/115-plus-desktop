@@ -9,7 +9,7 @@ import { useSettingStoreWithOut } from '@/store/setting';
 import { invoke } from '@tauri-apps/api/core';
 import { createRateLimiter, getBackoffDelay, MAX_RATE_LIMIT_RETRY } from '@/utils/rateLimit';
 import { delay } from 'es-toolkit';
-import { recordDiagnostic } from '@/utils/diagnostics';
+import { recordDiagnostic, diagnosticOperation } from '@/utils/diagnostics';
 
 export interface ResponseData<T> {
   state: 0 | 1 | boolean;
@@ -35,14 +35,17 @@ const { onAuthRequired, onResponseRefreshToken } = createServerTokenAuthenticati
       const userStore = useUserStoreWithOut();
 
       try {
+        recordDiagnostic('api_auth_refresh_start',undefined,'auth');
         const res = await refreshToken({
           refresh_token: userStore.refreshToken,
         });
         userStore.accessToken = res.data.access_token;
         userStore.refreshToken = res.data.refresh_token;
         userStore.expiresIn = res.data.expires_in;
+        recordDiagnostic('api_auth_refresh_ok',undefined,'auth');
       } catch (error) {
         const code = Number((error as {code?:number})?.code);
+        recordDiagnostic('api_auth_refresh_error',code,'auth');
         if ([40140116,40140119,40140125,40140121].includes(code)) {
           message.error('登录失效，请重新登录');
           userStore.logout();
@@ -85,6 +88,8 @@ export const alovaInst = createAlova({
   beforeRequest: onAuthRequired(async (method) => {
     // 对非认证请求进行令牌桶限流
     const authRole = method.meta?.authRole;
+    method.meta={...method.meta,__diagnosticStart:Date.now()};
+    recordDiagnostic('api_request',undefined,diagnosticOperation(method.url));
     if (authRole === undefined) {
       const rate=useSettingStoreWithOut().generalSetting.apiRateLimit;
       try { await invoke('api_acquire',{rate}); }
@@ -94,6 +99,10 @@ export const alovaInst = createAlova({
   }),
   responded: onResponseRefreshToken({
     onSuccess: async (response, _method) => {
+      const operation=diagnosticOperation(_method.url);
+      const start=Number(_method.meta?.__diagnosticStart);
+      const elapsed=Number.isFinite(start)?Date.now()-start:undefined;
+      recordDiagnostic(response.status>=400?'api_http_error':'api_response',response.status,operation,elapsed);
       const userStore = useUserStoreWithOut();
 
       if (response.status >= 400) {
@@ -104,7 +113,7 @@ export const alovaInst = createAlova({
 
       // 限流自动重试（在通用错误处理之前拦截）
       if (json.code === 20130827 || json.errno === 20130827) {
-        recordDiagnostic('api_rate_limit',20130827);
+        recordDiagnostic('api_rate_limit',20130827,operation,elapsed);
         const retryCount =
           ((_method.meta as Record<string, unknown> | undefined)?.__rateLimitRetry as number) || 0;
         if (retryCount < MAX_RATE_LIMIT_RETRY) {
@@ -119,7 +128,7 @@ export const alovaInst = createAlova({
       }
 
       if (!json.state) {
-        recordDiagnostic('api_error',Number(json.code));
+        recordDiagnostic('api_error',Number(json.code||json.errno),operation,elapsed);
         if (json.code === 40199002) {
           message.error('二维码已失效，请重新扫码');
         } else if (json.code === 40140116 || json.code === 40140119) {
@@ -135,7 +144,7 @@ export const alovaInst = createAlova({
       return json;
     },
     onError: (err, _method) => {
-      if ((err as {name?:string})?.name !== 'AbortError') {recordDiagnostic('api_error');message.error('网络请求失败，请重试');}
+      if ((err as {name?:string})?.name !== 'AbortError') {recordDiagnostic('api_transport_error',undefined,diagnosticOperation(_method.url));message.error('网络请求失败，请重试');}
       throw err;
     },
     onComplete: async (_method) => {
