@@ -254,3 +254,11 @@ export function mergeFilterDraft(draft:FileFilter,previous:FileFilter,next:FileF
   }
   return normalizeFilter(merged);
 }
+
+/** Preserve navigation for size-only filters by default, without disabling native type filters. */
+export function preserveFolderForSize(f:FileFilter):boolean{
+ return !f.recursive&&!f.kinds.length&&!f.include&&!f.exclude&&!f.suffixes&&!f.qualities.length&&f.minMinutes===null&&f.maxMinutes===null&&!f.uploadedFrom&&!f.uploadedTo&&!f.modifiedFrom&&!f.modifiedTo&&f.star==='all'&&!f.label&&!requiresOfficialSearch(f)&&(f.minSize!==null||f.maxSize!==null);
+}
+export function matchesDisplayFile(file:MyFile,f:FileFilter):boolean{
+ return matchesFile(file,f)||(!f.recursive&&String(file.fc)==='0'&&(preserveFolderForSize(f)||(f.keepFolders&&!f.kinds.includes('folder')&&!requiresOfficialSearch(f))));
+}

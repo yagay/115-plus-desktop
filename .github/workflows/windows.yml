@@ -25,7 +25,7 @@ jobs:
           runtime: node@lts
           cache: true
       - name: Test file filters
-        run: node --experimental-strip-types --test tests/file-filter.test.mjs
+        run: node --experimental-strip-types --test tests/file-filter.test.mjs tests/directory-paging.test.mjs
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:

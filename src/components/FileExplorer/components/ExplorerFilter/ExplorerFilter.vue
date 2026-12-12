@@ -99,7 +99,7 @@
             <div class="flex flex-col gap-2"><input v-model="draft.officialDateFrom" type="date" aria-label="官方搜索起始日期" class="border border-(--border-color) rounded px-2 py-1 bg-transparent"/><input v-model="draft.officialDateTo" type="date" aria-label="官方搜索结束日期" class="border border-(--border-color) rounded px-2 py-1 bg-transparent"/><NText depth="3" class="text-xs">日期以115搜索接口定义为准，不等同于单独的上传或修改时间。</NText></div>
           </NCollapseItem>
           <NCollapseItem title="高级选项" name="advanced">
-            <div class="flex flex-col gap-2"><NCheckbox v-model:checked="draft.preferOfficial">优先使用115官方接口</NCheckbox><NCheckbox v-model:checked="draft.recursive">包含子文件夹</NCheckbox><NCheckbox v-model:checked="draft.keepFolders" :disabled="draft.recursive">保留导航文件夹</NCheckbox><NText depth="3" class="text-xs">子目录使用官方递归列表，不逐个访问文件夹。后台分批显示结果；文件大小及画质等由本地补充。</NText></div>
+            <div class="flex flex-col gap-2"><NCheckbox v-model:checked="draft.preferOfficial">优先使用115官方接口</NCheckbox><NCheckbox v-model:checked="draft.recursive">包含子文件夹</NCheckbox><NCheckbox v-model:checked="draft.keepFolders" :disabled="draft.recursive">保留导航文件夹</NCheckbox><NText depth="3" class="text-xs">子目录使用官方递归列表；按需分页，大小与画质等条件直接过滤已加载数据。仅按大小筛选时默认保留文件夹。</NText></div>
           </NCollapseItem>
           <NCollapseItem title="筛选预设" name="presets">
             <div class="flex flex-col gap-2">

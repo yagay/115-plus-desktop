@@ -12,6 +12,7 @@
     showCheckbox: boolean;
     columns: ListColumn[];
     sortDisabled: boolean;
+    hasMore?: boolean;
   }>();
 
   const emit = defineEmits<{
@@ -23,8 +24,10 @@
     clearSelection: [];
     checkItem: [item: MyFile, event: MouseEvent];
     toggleSelectAll: [];
+    loadMore: [];
   }>();
 
+  function handleScroll(e:Event){const el=e.target as HTMLElement;if(el&&el.scrollHeight>el.clientHeight&&el.scrollHeight-el.scrollTop-el.clientHeight<100)emit('loadMore');}
   function isSelected(item: MyFile, selectedItems: Set<string>): boolean {
     return selectedItems.has(item.fid);
   }
@@ -71,7 +74,7 @@
     />
 
     <NSpin v-else :show="loading" class="flex-1 overflow-hidden" content-class="h-full">
-      <NScrollbar class="h-full">
+      <NScrollbar class="h-full" @scroll="handleScroll">
         <!-- 网格视图 -->
         <div
           v-if="viewMode === 'grid' && items.length > 0"

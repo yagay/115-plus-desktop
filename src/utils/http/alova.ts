@@ -26,7 +26,7 @@ const { onAuthRequired, onResponseRefreshToken } = createServerTokenAuthenticati
   refreshTokenOnSuccess: {
     isExpired: async (response, _method) => {
       if (response.status >= 400) {
-        throw new Error(response.statusText);
+        throw Object.assign(new Error('HTTP request failed'),{status:response.status,code:response.status});
       }
       const json: ResponseData<unknown> = await response.clone().json();
       return json.code === 40140125 || json.code === 40140121;
@@ -106,7 +106,7 @@ export const alovaInst = createAlova({
       const userStore = useUserStoreWithOut();
 
       if (response.status >= 400) {
-        throw new Error(response.statusText);
+        throw Object.assign(new Error('HTTP request failed'),{status:response.status,code:response.status});
       }
       const json: ResponseData<unknown> = await response.clone().json();
 

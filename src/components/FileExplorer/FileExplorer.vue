@@ -63,7 +63,7 @@
     <div class="flex flex-1 overflow-hidden min-h-0">
       <ExplorerView
         :items="filteredItems"
-        :empty-description="localMode ? (filterScanning ? '正在后台筛选，匹配结果将逐页显示' : filterNotice || '没有符合筛选条件的文件') : '当前文件夹为空'"
+        :empty-description="managedMode ? (filterScanning ? '正在读取一页数据' : filterNotice || (hasMoreResults ? '本批暂无匹配项，可加载更多' : '没有符合条件的文件')) : '当前文件夹为空'"
         :view-mode="viewMode"
         :loading="loading && !filterScanning"
         :selected-items="selectedItems"
@@ -71,6 +71,8 @@
         :show-checkbox="props.showCheckbox"
         :columns="props.columns"
         :sort-disabled="isSearching"
+        :has-more="managedMode && hasMoreResults"
+        @load-more="()=>loadNextFilterPage()"
         @click-item="handleItemClick"
         @dblclick-item="handleItemDblClick"
         @contextmenu-item="handleItemContextMenu"
@@ -100,13 +102,14 @@
       @update:page-size="handlePageSizeChange"
     >
       <template #extra>
-        <div v-if="localMode && !isSearching" class="flex items-center gap-1 flex-wrap text-xs">
-          <span v-if="filterScanning">正在后台加载 · 已读取 {{scanCount}} 项<span v-if="scanExpected!==null"> / {{scanExpected}}</span> · {{scanPages}} 页 · 匹配 {{filterResultCount??0}} 项</span>
-          <span v-else-if="filterResultCount!==null">{{filterPartial?'部分结果：':'匹配 '}}{{filterResultCount}} / {{filterSourceCount}} 项</span>
+        <div v-if="managedMode" class="flex items-center gap-1 flex-wrap text-xs">
+          <span v-if="filterScanning">正在读取下一批 · 已读取 {{scanCount}} 项<span v-if="scanExpected!==null"> / {{scanExpected}}</span></span>
+          <span v-else-if="filterResultCount!==null">已加载匹配 {{filterResultCount}} / {{filterSourceCount}} 项<span v-if="hasMoreResults">（尚有未加载数据）</span></span>
           <NText v-if="filterEngine" :type="filterEngine==='fallback'?'warning':'default'" depth="3">{{filterEngine==='official'?'官方接口＋本地核验':filterEngine==='fallback'?'已回退本地筛选':'本地筛选'}}</NText>
           <NButton v-if="filterScanning" size="tiny" quaternary @click="cancelFilterScan">停止</NButton>
           <NText v-if="filterNotice" type="warning">{{filterNotice}}</NText>
-          <NButton v-if="filterNotice && !filterScanning" size="tiny" quaternary @click="()=>getFileList()">重新扫描</NButton>
+          <NButton v-if="hasMoreResults" size="small" secondary :loading="filterScanning" @click="()=>loadNextFilterPage()">加载更多</NButton>
+          <NButton v-if="filterNotice && !filterScanning && filterConfig.preferOfficial" size="tiny" quaternary @click="switchToLocalVerification">本地核验</NButton>
         </div>
       </template>
     </ExplorerStatusbar>
@@ -179,12 +182,15 @@
 <script setup lang="ts">
   import ExplorerFilter from './components/ExplorerFilter/ExplorerFilter.vue';
   import { recordDiagnostic } from '@/utils/diagnostics';
-  import { emptyFilter, normalizeFilter, activeFilterCount, filterChips, quickKindFilter, clearFilterConditions, kindOptions, matchesFile, sortFiltered, seededShuffle, planOfficialFilters, planOfficialSearch, requiresOfficialSearch, searchNeedsMetadata, nextFilterOffset, fileKind, type OfficialFilterPlan, type FileFilter, type FileKind, type FilterPreset } from './fileFilter';
+  import { appendPage, createLane, DirectoryCache, sourceIdentity, canonicalQuery, errorCode, cooldownMs, type PagingLane } from './directoryPagingCoordinator';
+  import { guardedDirectoryRequest } from './directoryRequestGuard';
+  import { emptyFilter, normalizeFilter, activeFilterCount, filterChips, quickKindFilter, clearFilterConditions, kindOptions, matchesDisplayFile, sortFiltered, seededShuffle, planOfficialFilters, planOfficialSearch, requiresOfficialSearch, searchNeedsMetadata, fileKind, type FileFilter, type FileKind, type FilterPreset } from './fileFilter';
   import type { PaginationProps } from 'naive-ui';
   import { fileDetail, fileList, fileSearch, deleteFile } from '@/api/file';
   import type {
     FileDetail,
     FileListRequestParams,
+    FileSearchRequestParams,
     MyFile,
     Path,
     SearchFile,
@@ -294,15 +300,18 @@
   const scanPages=ref(0);
   const scanExpected=ref<number|null>(null);
   const scanCount = ref(0);
-  const scanFolders = ref(0);
+  const hasMoreResults=ref(false);
   const filterNotice = ref('');
   const filterResultCount=ref<number|null>(null);
   const filterSourceCount=ref<number|null>(null);
   const filterEngine=ref<'official'|'local'|'fallback'|null>(null);
 
   const filteredCache = shallowRef<MyFile[] | null>(null);
-  // 完整目录快照与筛选结果分离，修改条件不重复扫描。仅缓存当前会话，限量及过期保护。
-  const directoryCache = new Map<string, {items: MyFile[]; path: Path[]; sort: SortConfig; at: number}>();
+  type ListQuery=FileListRequestParams;
+  type SearchQuery=Omit<FileSearchRequestParams,'cid'|'offset'|'limit'>;
+  type FilterSession={key:string;account:string;root:string;recursive:boolean;lanes:PagingLane<ListQuery>[];search:PagingLane<SearchQuery>|null;hydrate:boolean;raw:Map<string,MyFile>;candidates:Map<string,MyFile>;path:Path[];at:number;pages:number;round:number;engine:'official'|'local';requiredSearch:boolean};
+  const directoryCache=new DirectoryCache<FilterSession>(5,120000);
+  let currentSession:FilterSession|null=null;
   const randomSort=ref(false);
   const sortNames:Record<SortField,string>={file_name:'文件名称',file_size:'文件大小',user_ptime:'上传时间',user_utime:'修改时间',file_type:'文件类型'};
   const sortLabel=computed(()=>randomSort.value?'随机':settingStore.generalSetting.customOrder===0?'记忆排序':sortNames[sortConfig.value.field]+(sortConfig.value.direction==='asc'?' ↑':' ↓'));
@@ -312,38 +321,40 @@
     {label:'随机排序',key:'random'}, {label:'重新随机',key:'reshuffle',disabled:!randomSort.value}, {label:'恢复正常排序',key:'normal',disabled:!randomSort.value}
   ]);
   let shuffleSeed=Date.now();
-  const localMode=computed(()=>!!filterCount.value || randomSort.value);
-  const cacheKey = (plan:OfficialFilterPlan|null=null) => JSON.stringify([userStore.userInfo?.user_id, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder,plan?.key||'full']);
-  // Query-plan-specific complete snapshots, never cache unfinished results.
-  const selectedOfficialPlans=()=>planOfficialFilters(filterConfig.value);
-  let activeListRequest: {abort:()=>void} | null = null;
-  function cancelListRequest() {
-    const previous=activeListRequest;
-    activeListRequest=null;
-    try { previous?.abort(); } catch { /* old result is also guarded by requestVersion */ }
+  const localMode=computed(()=>!!filterCount.value||randomSort.value);
+  // Main browser uses one incremental source even without active filters, so applying a
+  // local-only condition reuses the already loaded page. Folder-picker keeps native paging.
+  const managedMode=computed(()=>props.enableFilter&&!props.onlyFolder&&!isSearching.value);
+  let activeListRequest:{abort:()=>void}|null=null;
+  function cancelListRequest(){const previous=activeListRequest;activeListRequest=null;try{previous?.abort();}catch{}}
+  function makeSession():FilterSession{
+    const config=normalizeFilter(filterConfig.value),root=normalizeCid(params.cid),account=String(userStore.userInfo?.user_id||'');
+    const order={custom_order:settingStore.generalSetting.customOrder,o:params.o,asc:params.asc};
+    const plans=planOfficialFilters(config);
+    const search=planOfficialSearch(config),hydrate=!!search&&searchNeedsMetadata(config);
+    const queries=(!search||hydrate)?plans.map(p=>({...order,...p.query,cid:root})):[];
+    const key=sourceIdentity(account,root,order,queries,search,hydrate);
+    return {key,account,root,recursive:config.recursive,lanes:queries.map(q=>createLane(canonicalQuery(q),q)),search:search?createLane(canonicalQuery(search),search):null,hydrate,raw:new Map(),candidates:new Map(),path:[],at:Date.now(),pages:0,round:0,engine:search||plans.some(p=>p.code)||config.recursive?'official':'local',requiredSearch:requiresOfficialSearch(config)};
   }
   async function requestList(query:FileListRequestParams){
-    const method=fileList(query);activeListRequest=method;
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    try{return await Promise.race([method.send(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{try{method.abort();}catch{}reject(new Error('filter request timeout'));},45000);})]);}
-    finally{clearTimeout(timer);if(activeListRequest===method)activeListRequest=null;}
+    const request=guardedDirectoryRequest(String(userStore.userInfo?.user_id||''),'list:'+canonicalQuery(query),()=>fileList(query));
+    activeListRequest=request;
+    try{return await request.promise;}finally{if(activeListRequest===request)activeListRequest=null;}
   }
-  async function requestSearch(query:Parameters<typeof fileSearch>[0]){
-    const method=fileSearch(query);activeListRequest=method;
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    try{return await Promise.race([method.send(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{try{method.abort();}catch{}reject(new Error('search request timeout'));},45000);})]);}
-    finally{clearTimeout(timer);if(activeListRequest===method)activeListRequest=null;}
+  async function requestSearch(query:FileSearchRequestParams){
+    const request=guardedDirectoryRequest(String(userStore.userInfo?.user_id||''),'search:'+canonicalQuery(query),()=>fileSearch(query));
+    activeListRequest=request;
+    try{return await request.promise;}finally{if(activeListRequest===request)activeListRequest=null;}
   }
   function applySnapshot(items: MyFile[],complete=true) {
     const config = filterConfig.value;
     filterSourceCount.value=items.length;
-    const matches = items.filter(item => matchesFile(item, config) ||
-      (config.keepFolders && !config.recursive && !config.kinds.includes('folder') && String(item.fc) === '0'));
+    const matches=items.filter(item=>matchesDisplayFile(item,config));
     filteredCache.value = randomSort.value ? seededShuffle(matches,shuffleSeed) : settingStore.generalSetting.customOrder !== 0
       ? sortFiltered(matches,sortConfig.value.field,sortConfig.value.direction==='asc',settingStore.generalSetting.customOrder!==2)
       : matches;
     filterResultCount.value=matches.length;
-    if(complete){recordDiagnostic('filter_source_count',items.length);recordDiagnostic('filter_result_count',matches.length);}
+    if(complete||localMode.value){recordDiagnostic('filter_source_count',items.length);recordDiagnostic('filter_result_count',matches.length);}
     showFilteredPage(complete);
   }
   let requestVersion = 0;
@@ -394,7 +405,7 @@
   function clearIndex(){const account=userStore.userInfo?.user_id;if(!account)return;dialog.warning({title:'清除本账号本地索引？',content:'只清除本机索引，不删除115云端文件。',positiveText:'清除',negativeText:'取消',onPositiveClick:async()=>{await invoke('directory_index_clear',{account:String(account)});indexReport.value=null;}});}
   watch(()=>[cid.value,indexRecursive.value,userStore.userInfo?.user_id],()=>{cancelIndex();indexReport.value=null;if(indexOpen.value)void readIndex();});
   watch(indexOpen,open=>{if(!open&&indexBusy.value)cancelIndex();});
-  onUnmounted(() => { requestVersion++; cancelListRequest(); cancelIndex(); directoryCache.clear(); });
+  onUnmounted(() => { requestVersion++; cancelListRequest(); cancelIndex(); currentSession=null;directoryCache.clear(); });
 
   // 收藏夹面板状态由使用方各自持有（主页 / 弹窗），避免同屏多个实例共享同一份状态互相干扰
   const favoritesCollapsed = defineModel<boolean>('favoritesCollapsed', { default: true });
@@ -471,9 +482,7 @@
     if(props.enableFilter && !props.onlyFolder){pagination.page=1;void getFileList(true);}
   },{deep:true});
 
-  const totalPages = computed(() =>
-    Math.max(1, Math.ceil((pagination.itemCount || 0) / (pagination.pageSize || 50))),
-  );
+  const totalPages = computed(() => Math.max(1,Math.ceil((pagination.itemCount||0)/(pagination.pageSize||50))));
 
   const canGoUp = computed(() => params.cid !== '0');
 
@@ -504,7 +513,8 @@
     filterScanning.value = false;
     loading.value = false;
     filterPartial.value=true;
-    filterNotice.value='已停止加载，保留已匹配结果（不完整）。';
+    filterNotice.value='已停止加载，保留已匹配结果。可继续加载。';
+    hasMoreResults.value=!!currentSession&&!sessionDone(currentSession);
   }
 
   function toggleRandomSort(){randomSort.value=!randomSort.value;shuffleSeed=Date.now();pagination.page=1;void getFileList(true);}
@@ -527,119 +537,81 @@
     void getFileList(true);
   }
 
-  async function scanFilteredDirectory(version:number,plans:OfficialFilterPlan[]){
-    const config=normalizeFilter(filterConfig.value),rootCid=normalizeCid(params.cid);
-    const source=new Map<string,MyFile>();
-    const baseQuery:FileListRequestParams={...params,cid:rootCid,offset:0,limit:1000,cur:config.recursive?0:1};
-    delete baseQuery.type;delete baseQuery.suffix;delete baseQuery.star;delete baseQuery.stdir;delete baseQuery.nf;
-    const search=planOfficialSearch(config),requiredSearch=requiresOfficialSearch(config);
-    const searchCandidates=new Set<string>();let restrictCandidates=false;
-    let complete=false;
-    filterScanning.value=true;filterPartial.value=false;scanCount.value=0;scanPages.value=0;scanExpected.value=null;
-    scanFolders.value=1;data.value=[];pagination.itemCount=0;
+  function sessionDone(s:FilterSession){return (!s.search||s.search.done)&&s.lanes.every(l=>l.done);}
+  function publishSession(s:FilterSession){
+    const rows=s.search?(s.hydrate?[...s.raw.values()].filter(item=>s.candidates.has(String(item.fid))):[...s.candidates.values()]):[...s.raw.values()];
+    filterEngine.value=s.engine;filterPartial.value=!sessionDone(s);hasMoreResults.value=!sessionDone(s);
+    scanPages.value=s.pages;scanCount.value=s.raw.size||s.candidates.size;
+    scanExpected.value=s.search?s.search.total:s.lanes.length===1?s.lanes[0]!.total:null;
+    if(s.path.length)path.value=s.path;
+    applySnapshot(rows,sessionDone(s));
+  }
+  async function loadNextFilterPage(requestedPage?:number){
+    const s=currentSession;if(!s||filterScanning.value||!managedMode.value||sessionDone(s))return;
+    const version=++requestVersion;
+    filterScanning.value=true;filterNotice.value='';loading.value=false;
+    const live=()=>version===requestVersion&&currentSession===s&&managedMode.value;
     const started=Date.now();
-    const live=()=>version===requestVersion;
-    const publish=()=>{if(!live())return;applySnapshot([...source.values()],false);loading.value=false;};
-    const remember=(plan:OfficialFilterPlan,items:MyFile[])=>{
-      if(items.length>50000)return;
-      const key=cacheKey(plan);directoryCache.delete(key);directoryCache.set(key,{items,path:[...path.value],sort:{...sortConfig.value},at:Date.now()});
-      while(directoryCache.size>5){const first=directoryCache.keys().next().value;if(first===undefined)break;directoryCache.delete(first);}
-    };
-    const guard=()=>{if(scanPages.value>=300||Date.now()-started>300000||source.size>=250000)throw new Error('filter safety limit');};
-    const ingest=(items:MyFile[])=>{for(const item of items){if(item.fid==null||String(item.fid)==='')throw new Error('invalid file id');if(!restrictCandidates||searchCandidates.has(String(item.fid)))source.set(String(item.fid),item);}scanCount.value=source.size;publish();};
-    recordDiagnostic('filter_scan_start',activeFilterCount(config));
     try{
-      // Official keyword search is useful for recursive names, but only with compatible metadata.
-      // If it fails or reaches its documented cap, switch once to the flat file-list API.
-      if(search){
-        filterEngine.value='official';recordDiagnostic('filter_search_start');
-        let offset=0;
-        const seen=new Set<string>();
-        try{
-          while(live()){
-            guard();
-            const res=await requestSearch({...search,cid:rootCid,offset,limit:Math.min(200,10000-offset)});
-            if(!live())return;
-            const total=Number(res.count);
-            if(!Array.isArray(res.data)||!Number.isSafeInteger(total)||total<0||total>10000)throw new Error('search result limit');
-            scanExpected.value=total;scanPages.value++;
-            const list=res.data.map(searchFileToMyFile);let added=0;
-            for(const item of list){const id=String(item.fid);if(!seen.has(id)){seen.add(id);added++;}if(config.recursive||String(item.pid)===rootCid)searchCandidates.add(id);}
-            recordDiagnostic('filter_page_count',list.length);
-            if(!searchNeedsMetadata(config))ingest(list.filter(item=>config.recursive||String(item.pid)===rootCid));
-            const next=nextFilterOffset(offset,list.length,total,added);
-            if(next===null){if(!seen.size&&!requiredSearch)throw new Error('empty search result');complete=!searchNeedsMetadata(config)||searchCandidates.size===0;restrictCandidates=!complete;break;}
-            if(next>=10000)throw new Error('search limit');offset=next;
-          }
-        }catch(err){
-          if(!live())return;
-          const code=Number((err as {code?:number;errno?:number})?.code??(err as {errno?:number})?.errno);
-          if(requiredSearch||[911,20130827,40140116,40140119,40140121,40140125,429].includes(code))throw err;
-          source.clear();publish();recordDiagnostic('filter_official_fallback',5);
-        }
-      }
-      if(!complete){
-        if(restrictCandidates)source.clear();
-        for(const plan of plans){
-          if(!live())return;
-          filterEngine.value=plan.code||config.recursive?'official':'local';
-          if(plan.code)recordDiagnostic('filter_official_start',plan.code);
-          const key=cacheKey(plan),cached=directoryCache.get(key);
-          if(cached&&Date.now()-cached.at<120000){path.value=cached.path;recordDiagnostic('filter_cache_hit',cached.items.length);ingest(cached.items);continue;}
-          const load=async(query:FileListRequestParams)=>{
-            let offset=0;const seen=new Map<string,MyFile>();
-            while(live()){
-              guard();const res=await requestList({...baseQuery,...query,offset});
-              if(!live())return null;
-              const total=Number(res.count);
-              if(!Array.isArray(res.data)||!Number.isSafeInteger(total)||total<0)throw new Error('invalid list');
-              if(res.offset!==undefined&&Number(res.offset)!==offset)throw new Error('offset mismatch');
-              if(config.recursive&&res.cur!==undefined&&Number(res.cur)!==0)throw new Error('recursive scope rejected');
-              if(offset===0&&Array.isArray(res.path)&&res.path.length)path.value=res.path.map(p=>({...p,cid:normalizeCid(p.cid)}));
-              scanExpected.value=plans.length===1?total:null;scanPages.value++;
-              recordDiagnostic('filter_page_count',res.data.length);
-              let added=0;for(const item of res.data){const id=String(item.fid);if(!seen.has(id)){seen.set(id,item);added++;}}
-              ingest(res.data);
-              const next=nextFilterOffset(offset,res.data.length,total,added);
-              if(next===null)return [...seen.values()];
-              offset=next;
-            }
-            return null;
-          };
-          let items:MyFile[]|null=null;
-          try{
-            items=await load(plan.query);
-            if(!live()||items===null)return;
-            // An empty narrowed response is not proof of zero matches; verify with one broad flat query.
-            if(plan.code&&items.length===0)throw new Error('empty narrowed query');
-          }catch(err){
-            if(!live())return;
-            const code=Number((err as {code?:number;errno?:number})?.code??(err as {errno?:number})?.errno);
-            if(!plan.code||[911,20130827,40140116,40140119,40140121,40140125,429].includes(code))throw err;
-            filterEngine.value='fallback';recordDiagnostic('filter_official_fallback',plan.code);
-            // Never walk individual child folders on fallback.
-            const fileScope=config.recursive&&!config.kinds.includes('folder');
-            items=await load({cur:config.recursive?0:1,show_dir:fileScope?0:1,stdir:fileScope?0:1});
-            if(!live()||items===null)return;
-            // The broad result covers every OR branch. Do not cache as a narrowed result.
-            remember({key:'full-flat',query:{cur:config.recursive?0:1,show_dir:fileScope?0:1,stdir:fileScope?0:1},validation:emptyFilter(),code:0},items);
-            break;
-          }
-          if(items!==null){remember(plan,items);if(plan.code)recordDiagnostic('filter_official_success',items.length);}
-        }
-        complete=true;
+      // One page per action. For multiple types/suffixes rotate branches, rather than
+      // exhausting an entire category before showing the next one.
+      const choices=[...(s.search&&!s.search.done?[{search:true,lane:s.search} as const]:[]),...s.lanes.filter(l=>!l.done).map(l=>({search:false,lane:l} as const))];
+      const choice=choices[s.round%choices.length];if(!choice)return;
+      if(s.raw.size+s.candidates.size>=250000)throw new Error('memory limit');
+      if(choice.search){
+        const lane=choice.lane;
+        if(lane.offset>=10000)throw new Error('search offset cap');
+        const res=await requestSearch({...lane.query,cid:s.root,offset:lane.offset,limit:Math.min(200,10000-lane.offset)});
+        if(!live())return;
+        const rows=res.data.map(searchFileToMyFile);
+        // Physical offset includes every raw row, even rows excluded from current scope.
+        appendPage(lane,{items:rows,count:Number(res.count),offset:res.offset===undefined?undefined:Number(res.offset)},s.candidates,10000);
+        if(!s.recursive)for(const [id,item] of s.candidates){if(String(item.pid)!==s.root)s.candidates.delete(id);}
+        recordDiagnostic('filter_page_count',rows.length);
+      }else{
+        const lane=choice.lane,res=await requestList({...lane.query,offset:lane.offset,limit:200});
+        if(!live())return;
+        if(s.recursive&&res.cur!==undefined&&Number(res.cur)!==0)throw new Error('recursive scope rejected');
+        if(lane.offset===0&&Array.isArray(res.path)&&res.path.length)s.path=res.path.map(p=>({...p,cid:normalizeCid(p.cid)}));
+        if(settingStore.generalSetting.customOrder===0&&res.order)sortConfig.value={field:res.order,direction:Number(res.is_asc)===1?'asc':'desc'};
+        appendPage(lane,{items:res.data,count:Number(res.count),offset:res.offset===undefined?undefined:Number(res.offset)},s.raw);
+        recordDiagnostic('filter_page_count',res.data.length);
       }
       if(!live())return;
-      applySnapshot([...source.values()]);filterPartial.value=false;
-      recordDiagnostic('filter_scan_complete',scanPages.value, 'directory',Date.now()-started);
-    }catch{
+      s.pages++;s.round++;s.at=Date.now();
+      if(s.raw.size+s.candidates.size<=50000)directoryCache.put(s.key,s);
+      publishSession(s);
+      if(requestedPage!==undefined&&requestedPage<=Math.max(1,Math.ceil((filteredCache.value?.length||0)/(pagination.pageSize||50)))){pagination.page=requestedPage;showFilteredPage();}
+      if(sessionDone(s))recordDiagnostic('filter_scan_complete',s.pages,'directory',Date.now()-started);
+    }catch(error){
       if(!live())return;
-      filterPartial.value=true;filterNotice.value=requiredSearch?'官方标签或日期搜索未完成，未自动忽略条件。请缩小范围或重试。':'加载未完成，已保留当前结果。可重试或缩小筛选范围。';
-      recordDiagnostic('filter_scan_incomplete',scanPages.value,'directory',Date.now()-started);
-      publish();
-    }finally{
-      if(live()){filterScanning.value=false;loading.value=false;}
+      filterPartial.value=true;hasMoreResults.value=true;
+      filterNotice.value=cooldownMs(errorCode(error))?'115暂时拒绝请求，请稍后继续。':s.requiredSearch?'官方标签或日期查询未完成，未忽略条件。':'本页读取失败，已保留结果；可继续或切换筛选方式。';
+      recordDiagnostic('filter_scan_incomplete',s.pages,'directory',Date.now()-started);
+    }finally{if(live()){filterScanning.value=false;loading.value=false;}}
+  }
+  async function startManagedSession(reuseCache:boolean){
+    const next=makeSession();
+    if(reuseCache&&currentSession?.key===next.key){
+      recordDiagnostic('filter_cache_hit',currentSession.raw.size||currentSession.candidates.size);
+      publishSession(currentSession);loading.value=false;
+      return; // Local-only edits must not restart or fetch another page.
     }
+    requestVersion++;cancelListRequest();filterScanning.value=false;
+    if(!reuseCache)directoryCache.clear();
+    const cached=reuseCache?directoryCache.get(next.key):undefined;
+    currentSession=cached||next;
+    filterNotice.value='';filterResultCount.value=null;filterSourceCount.value=null;
+    clearSelection();contextMenuState.value={visible:false,x:0,y:0,targetItem:null};pagination.page=1;
+    if(!cached){data.value=[];filteredCache.value=null;pagination.itemCount=0;}
+    recordDiagnostic(cached?'filter_cache_hit':'filter_scan_start',cached?(cached.raw.size||cached.candidates.size):activeFilterCount(filterConfig.value));
+    if(!cached&&next.search)recordDiagnostic('filter_search_start');
+    publishSession(currentSession);
+    if(!cached||cached.pages===0)await loadNextFilterPage();
+  }
+  function switchToLocalVerification(){
+    if(requiresOfficialSearch(filterConfig.value)){message.warning('标签 ID 和官方日期必须通过官方搜索');return;}
+    applyFilter({...filterConfig.value,preferOfficial:false});
   }
 
   const getFileList = async (reuseCache = false) => {
@@ -647,6 +619,8 @@
     if (params.cid) forderTemp.value.set(params.cid, pagination.page || 1);
     cid.value = params.cid;
     params.offset = ((pagination.page || 1) - 1) * (pagination.pageSize || 50);
+    if(managedMode.value){await startManagedSession(reuseCache);return;}
+    currentSession=null;hasMoreResults.value=false;
     const version = ++requestVersion;
     cancelListRequest();
     if (!reuseCache) directoryCache.clear();
@@ -658,10 +632,6 @@
     filteredCache.value = null;
     clearSelection();
     contextMenuState.value = { visible:false,x:0,y:0,targetItem:null };
-    if (localMode.value && !isSearching.value) {
-      await scanFilteredDirectory(version,selectedOfficialPlans());
-      return;
-    }
     try {
       const res = await requestList({ ...params });
       if (version !== requestVersion) return;
@@ -737,18 +707,17 @@
   /** 执行搜索请求 */
   async function executeSearch(offset: number) {
     const version = ++requestVersion;
-    cancelListRequest();
+    cancelListRequest();currentSession=null;hasMoreResults.value=false;
     filterScanning.value = false;
     loading.value = true;
     clearSelection();
     data.value=[];
     try {
-      const res = await fileSearch({
+      const res = await requestSearch({
         search_value: searchKeyword.value,
         cid: params.cid,
         limit: pagination.pageSize || 50,
         offset,
-        fc: 1,
       });
       if (version !== requestVersion) return;
       data.value = res.data.map(searchFileToMyFile);
@@ -810,6 +779,7 @@
     params.asc=direction==='asc'?1:0;
     const wasRandom=randomSort.value;
     randomSort.value=false;
+    if(managedMode.value){pagination.page=1;void getFileList(true);return;}
     if(filteredCache.value && (filterCount.value||wasRandom)){
       if(wasRandom&&!filterCount.value){void getFileList();return;}
       filteredCache.value=sortFiltered(filteredCache.value,field,direction==='asc',settingStore.generalSetting.customOrder!==2);
@@ -1003,10 +973,7 @@
 
   const handlePageChange = (page: number) => {
     pagination.page = page;
-    if (localMode.value && !isSearching.value) {
-      showFilteredPage();
-      return;
-    }
+    if(managedMode.value){showFilteredPage();return;}
     if (isSearching.value) {
       handleSearchPage();
     } else {
@@ -1018,10 +985,7 @@
     pagination.pageSize = size;
     params.limit = size;
     pagination.page = 1;
-    if (localMode.value && !isSearching.value) {
-      showFilteredPage();
-      return;
-    }
+    if(managedMode.value){showFilteredPage();return;}
     if (isSearching.value) {
       handleSearch();
     } else {
@@ -1243,7 +1207,7 @@
     if (cid !== undefined && cid !== null) {
       exitSearchMode();
       params.cid = normalizeCid(cid);
-      pagination.page = localMode.value ? 1 : forderTemp.value.get(params.cid) || 1;
+      pagination.page = managedMode.value ? 1 : forderTemp.value.get(params.cid) || 1;
     }
     getFileList(true);
   }
@@ -1256,6 +1220,6 @@
     return data.value;
   }
 
-  function getFilteredItems(): MyFile[] | null { return localMode.value && !filterPartial.value && !filterScanning.value && !isSearching.value ? filteredCache.value : null; }
+  function getFilteredItems(): MyFile[] | null { return localMode.value && managedMode.value ? filteredCache.value : null; }
   defineExpose({ navigate, refresh, getItems, getFilteredItems });
 </script>
