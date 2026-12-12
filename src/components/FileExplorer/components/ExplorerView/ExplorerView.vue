@@ -2,7 +2,7 @@
   import type { MyFile, SortField } from '@/api/types/file';
   import type { ViewMode, SortConfig, ListColumn } from '../../types';
 
-  defineProps<{
+  const props=defineProps<{
     items: MyFile[];
     emptyDescription?: string;
     viewMode: ViewMode;
@@ -27,7 +27,7 @@
     loadMore: [];
   }>();
 
-  function handleScroll(e:Event){const el=e.target as HTMLElement;if(el&&el.scrollHeight>el.clientHeight&&el.scrollHeight-el.scrollTop-el.clientHeight<100)emit('loadMore');}
+  function handleScroll(e:Event){if(!props.hasMore)return;const el=e.target as HTMLElement;if(el&&el.scrollHeight>el.clientHeight&&el.scrollHeight-el.scrollTop-el.clientHeight<100)emit('loadMore');}
   function isSelected(item: MyFile, selectedItems: Set<string>): boolean {
     return selectedItems.has(item.fid);
   }

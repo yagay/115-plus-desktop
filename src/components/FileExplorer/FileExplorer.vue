@@ -71,8 +71,8 @@
         :show-checkbox="props.showCheckbox"
         :columns="props.columns"
         :sort-disabled="isSearching"
-        :has-more="managedMode && hasMoreResults"
-        @load-more="()=>loadNextFilterPage()"
+        :has-more="managedMode && hasMoreResults && !filterScanning && !filterNotice && (pagination.page || 1) >= totalPages"
+        @load-more="loadMoreAtEnd"
         @click-item="handleItemClick"
         @dblclick-item="handleItemDblClick"
         @contextmenu-item="handleItemContextMenu"
@@ -104,11 +104,11 @@
       <template #extra>
         <div v-if="managedMode" class="flex items-center gap-1 flex-wrap text-xs">
           <span v-if="filterScanning">正在读取下一批 · 已读取 {{scanCount}} 项<span v-if="scanExpected!==null"> / {{scanExpected}}</span></span>
-          <span v-else-if="filterResultCount!==null">已加载匹配 {{filterResultCount}} / {{filterSourceCount}} 项<span v-if="hasMoreResults">（尚有未加载数据）</span></span>
+          <span v-else-if="filterResultCount!==null">已加载匹配 {{filterResultCount}} / {{filterSourceCount}} 项<span v-if="filterPartial">（尚有未加载数据 · {{scanPages}} 批）</span></span>
           <NText v-if="filterEngine" :type="filterEngine==='fallback'?'warning':'default'" depth="3">{{filterEngine==='official'?'官方接口＋本地核验':filterEngine==='fallback'?'已回退本地筛选':'本地筛选'}}</NText>
           <NButton v-if="filterScanning" size="tiny" quaternary @click="cancelFilterScan">停止</NButton>
           <NText v-if="filterNotice" type="warning">{{filterNotice}}</NText>
-          <NButton v-if="hasMoreResults" size="small" secondary :loading="filterScanning" @click="()=>loadNextFilterPage()">加载更多</NButton>
+          <NButton v-if="hasMoreResults" size="small" secondary :loading="filterScanning" @click="loadMoreAtEnd">加载更多</NButton>
           <NButton v-if="filterNotice && !filterScanning && filterConfig.preferOfficial" size="tiny" quaternary @click="switchToLocalVerification">本地核验</NButton>
         </div>
       </template>
@@ -483,6 +483,12 @@
   },{deep:true});
 
   const totalPages = computed(() => Math.max(1,Math.ceil((pagination.itemCount||0)/(pagination.pageSize||50))));
+  watch(()=>userStore.userInfo?.user_id,(next,previous)=>{
+    if(next===previous)return;
+    requestVersion++;cancelListRequest();currentSession=null;directoryCache.clear();
+    data.value=[];filteredCache.value=null;clearSelection();hasMoreResults.value=false;filterScanning.value=false;loading.value=false;pagination.itemCount=0;
+    if(next&&managedMode.value){pagination.page=1;void getFileList(false);}
+  });
 
   const canGoUp = computed(() => params.cid !== '0');
 
@@ -589,6 +595,10 @@
       filterNotice.value=cooldownMs(errorCode(error))?'115暂时拒绝请求，请稍后继续。':s.requiredSearch?'官方标签或日期查询未完成，未忽略条件。':'本页读取失败，已保留结果；可继续或切换筛选方式。';
       recordDiagnostic('filter_scan_incomplete',s.pages,'directory',Date.now()-started);
     }finally{if(live()){filterScanning.value=false;loading.value=false;}}
+  }
+  function loadMoreAtEnd(){
+    const atEnd=(pagination.page||1)>=totalPages.value;
+    void loadNextFilterPage(atEnd?totalPages.value+1:undefined);
   }
   async function startManagedSession(reuseCache:boolean){
     const next=makeSession();

@@ -19,7 +19,9 @@ export function appendPage<T extends Identified,Q>(lane:PagingLane<Q>,batch:Pagi
 }
 export class DirectoryCache<T extends {at:number}>{
  private records=new Map<string,T>();
- constructor(private max=5,private ttl=120000){}
+ private max:number;
+ private ttl:number;
+ constructor(max=5,ttl=120000){this.max=max;this.ttl=ttl;}
  get(key:string){const v=this.records.get(key);if(!v)return undefined;if(Date.now()-v.at>this.ttl){this.records.delete(key);return undefined;}this.records.delete(key);this.records.set(key,v);return v;}
  put(key:string,value:T){this.records.delete(key);this.records.set(key,value);while(this.records.size>this.max){const first=this.records.keys().next().value;if(first===undefined)break;this.records.delete(first);}}
  clear(){this.records.clear();}
