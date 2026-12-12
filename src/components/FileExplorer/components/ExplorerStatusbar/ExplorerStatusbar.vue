@@ -17,13 +17,14 @@
   <div
     class="flex items-center justify-between p-3 border-t shrink-0 text-(--text-color-3) border-(--border-color) bg-(--action-color)"
   >
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-2 flex-wrap min-w-0">
       <span>共 {{ totalCount }} 项</span>
       <span v-if="selectedCount > 0" class="text-(--primary-color)">
         已选择 {{ selectedCount }} 项
       </span>
+      <slot name="extra"/>
     </div>
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-2 shrink-0">
       <NPagination
         :page="currentPage"
         :page-count="totalPages"

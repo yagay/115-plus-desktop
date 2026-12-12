@@ -169,3 +169,42 @@ export function planOfficialFilter(f:FileFilter):OfficialFilterPlan|null {
 export function validateOfficialPage(items:MyFile[],plan:OfficialFilterPlan):boolean {
   return items.every(item=>matchesFile(item,plan.validation));
 }
+
+
+export interface FilterPreset { id: string; name: string; filter: FileFilter }
+export interface FilterChip { key: string; label: string; patch: Partial<FileFilter> }
+
+/** Each chip removes only its own condition; engine preference stays independent. */
+export function filterChips(f: FileFilter): FilterChip[] {
+  const chips:FilterChip[]=[];
+  for(const k of f.kinds)chips.push({key:'kind:'+k,label:kindOptions.find(o=>o.value===k)?.label||k,patch:{kinds:f.kinds.filter(v=>v!==k)}});
+  if(f.minSize!==null||f.maxSize!==null)chips.push({key:'size',label:`大小：${f.minSize??'不限'}–${f.maxSize??'不限'} ${f.sizeUnit}`,patch:{minSize:null,maxSize:null}});
+  if(f.include.trim())chips.push({key:'include',label:'包含：'+f.include,patch:{include:''}});
+  if(f.exclude.trim())chips.push({key:'exclude',label:'排除：'+f.exclude,patch:{exclude:''}});
+  if(f.suffixes.trim())chips.push({key:'suffixes',label:'后缀：'+f.suffixes,patch:{suffixes:''}});
+  const names:Record<number,string>={1:'标清',2:'高清',3:'超清',4:'1080P',5:'4K',100:'原画'};
+  for(const q of f.qualities)chips.push({key:'quality:'+q,label:names[q]||String(q),patch:{qualities:f.qualities.filter(v=>v!==q)}});
+  if(f.minMinutes!==null||f.maxMinutes!==null)chips.push({key:'duration',label:`时长：${f.minMinutes??'不限'}–${f.maxMinutes??'不限'} 分钟`,patch:{minMinutes:null,maxMinutes:null}});
+  if(f.uploadedFrom||f.uploadedTo)chips.push({key:'uploaded',label:'上传：'+(f.uploadedFrom||'不限')+'–'+(f.uploadedTo||'不限'),patch:{uploadedFrom:'',uploadedTo:''}});
+  if(f.modifiedFrom||f.modifiedTo)chips.push({key:'modified',label:'修改：'+(f.modifiedFrom||'不限')+'–'+(f.modifiedTo||'不限'),patch:{modifiedFrom:'',modifiedTo:''}});
+  if(f.star!=='all')chips.push({key:'star',label:f.star==='yes'?'已星标':'未星标',patch:{star:'all'}});
+  if(f.label.trim())chips.push({key:'label',label:'标签：'+f.label,patch:{label:''}});
+  if(f.recursive)chips.push({key:'recursive',label:'包含子目录',patch:{recursive:false}});
+  if(f.keepFolders&&!f.recursive&&activeFilterCount(f)>0)chips.push({key:'keepFolders',label:'保留文件夹',patch:{keepFolders:false}});
+  return chips;
+}
+export function quickKindFilter(f:FileFilter,kind:FileKind|'all',multi=false):FileFilter {
+  const kinds=kind==='all'?[]:multi?(f.kinds.includes(kind)?f.kinds.filter(k=>k!==kind):[...f.kinds,kind]):[kind];
+  return normalizeFilter({...f,kinds});
+}
+export function clearFilterConditions(f:FileFilter):FileFilter {
+  return {...emptyFilter(),preferOfficial:f.preferOfficial};
+}
+/** Preserve unsubmitted edits except fields explicitly changed elsewhere. */
+export function mergeFilterDraft(draft:FileFilter,previous:FileFilter,next:FileFilter):FileFilter {
+  const merged={...draft};
+  for(const key of Object.keys(next) as (keyof FileFilter)[]){
+    if(JSON.stringify(previous[key])!==JSON.stringify(next[key]))Object.assign(merged,{[key]:next[key]});
+  }
+  return normalizeFilter(merged);
+}

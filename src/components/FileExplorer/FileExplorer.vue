@@ -41,34 +41,24 @@
       @toggle-favorites="toggleFavoritesPanel"
     />
 
-    <ExplorerFilter v-if="props.enableFilter && !props.onlyFolder" v-model:show="filterOpen" :model-value="filterConfig" :loading="loading" @apply="applyFilter" />
-    <div v-if="localMode" class="flex items-center flex-wrap gap-2 px-3 py-1 border-b border-(--border-color)">
-      <NTag v-for="s in filterSummary(filterConfig)" :key="s" size="small">{{ s }}</NTag>
-      <NButton size="tiny" quaternary @click="applyFilter(emptyFilter())">清除全部</NButton>
-      <NText v-if="filterScanning" depth="3">已扫描 {{ scanCount }} 项 / {{ scanFolders }} 个目录</NText>
-      <NText v-else-if="filterResultCount!==null" depth="3">匹配 {{ filterResultCount }} / {{ filterSourceCount }} 项</NText>
-      <NTag v-if="filterEngine" size="small" :type="filterEngine==='fallback'?'warning':'default'">{{ filterEngine==='official'?'官方接口＋本地核验':filterEngine==='fallback'?'官方接口回退：本地筛选':'本地筛选' }}</NTag>
-      <NButton v-if="filterScanning" size="tiny" @click="cancelFilterScan">停止扫描</NButton>
-      <NText v-if="filterNotice" type="warning">{{ filterNotice }}</NText>
-      <NButton v-if="filterNotice && !filterScanning" size="tiny" @click="() => getFileList()">重新扫描</NButton>
+    <!-- Compact quick filters: independent from sort and advanced draft. -->
+    <div v-if="props.enableFilter && !props.onlyFolder" class="flex items-center flex-wrap gap-1 px-3 py-1.5 border-b border-(--border-color) shrink-0">
+      <NButton size="small" :type="filterConfig.kinds.length===0?'primary':'default'" :secondary="filterConfig.kinds.length===0" quaternary @click="chooseKind('all',$event)">全部</NButton>
+      <NButton v-for="k in kindOptions" :key="k.value" size="small" :type="filterConfig.kinds.includes(k.value)?'primary':'default'" :secondary="filterConfig.kinds.includes(k.value)" quaternary :title="'Ctrl 或 Shift 点击多选'" @click="chooseKind(k.value,$event)">{{k.label}}</NButton>
+      <div class="flex-1"/>
+      <NDropdown :options="presetOptions" @select="handlePreset">
+        <NButton size="small" quaternary>预设 ▾</NButton>
+      </NDropdown>
+      <NDropdown :options="sortMenuOptions" @select="handleSortMenu">
+        <NButton size="small" quaternary :disabled="isSearching">排序：{{sortLabel}} ▾</NButton>
+      </NDropdown>
+      <NButton size="small" quaternary @click="openIndex">本地索引</NButton>
+    </div>
+    <div v-if="activeChips.length" class="flex items-center flex-wrap gap-1 px-3 py-1 border-b border-(--border-color) shrink-0">
+      <NTag v-for="chip in activeChips" :key="chip.key" size="small" closable :title="chip.label" @close="applyFilter({...filterConfig,...chip.patch})"><span class="inline-block max-w-52 truncate align-bottom">{{chip.label}}</span></NTag>
+      <NButton size="tiny" quaternary @click="applyFilter(clearFilterConditions(filterConfig))">清除全部</NButton>
     </div>
 
-    <div v-if="props.enableFilter && !isSearching" class="flex items-center flex-wrap gap-2 px-3 py-1 border-b border-(--border-color)">
-      <NButton size="tiny" quaternary @click="indexOpen=!indexOpen; if(indexOpen)readIndex()">本地索引</NButton>
-      <NButton size="tiny" :type="randomSort?'primary':'default'" :disabled="loading" @click="toggleRandomSort">{{ randomSort ? '恢复排序' : '随机排序' }}</NButton>
-      <NButton v-if="randomSort" size="tiny" :disabled="loading" @click="reshuffle">重新随机</NButton>
-      <NText depth="3" v-if="filteredCache">筛选结果：{{ filteredCache.filter(f=>String(f.fc)==='0').length }} 个文件夹 / {{ filteredCache.filter(f=>String(f.fc)!=='0').length }} 个文件</NText>
-      <template v-if="indexOpen">
-        <NCheckbox v-model:checked="indexRecursive" :disabled="indexBusy">包含子目录</NCheckbox>
-        <NButton size="tiny" :disabled="loading || indexBusy" @click="buildIndex">建立／更新索引</NButton>
-        <NButton v-if="indexBusy" size="tiny" @click="cancelIndex">取消</NButton>
-        <NButton size="tiny" :disabled="indexBusy" @click="readIndex">查看统计</NButton>
-        <NButton size="tiny" :disabled="indexBusy" @click="clearIndex">清除本账号本地索引</NButton>
-        <NText v-if="indexBusy" depth="3">已扫描 {{ indexProgress }} 项</NText>
-        <NText v-else-if="indexReport" depth="3">{{ indexReport.folders }} 个文件夹 · {{ indexReport.files }} 个文件 · {{ (indexReport.bytes/1073741824).toFixed(2) }} GB · SHA1 重复组 {{ indexReport.duplicateGroups }}<span v-if="indexReport.emptyFolders!==null"> · 空文件夹 {{ indexReport.emptyFolders }}</span> · {{ new Date(indexReport.updatedAt*1000).toLocaleString() }}</NText>
-        <NText v-else depth="3">索引仅保存在本机，手动更新；统计不是实时云端结果。</NText>
-      </template>
-    </div>
     <!-- 主区域 -->
     <div class="flex flex-1 overflow-hidden min-h-0">
       <ExplorerView
@@ -90,8 +80,9 @@
         @check-item="handleCheckItem"
         @toggle-select-all="handleToggleSelectAll"
       />
+      <ExplorerFilter v-if="props.enableFilter && !props.onlyFolder" v-model:show="filterOpen" :model-value="filterConfig" :loading="loading" :presets="filterPresets" @apply="applyFilter" @save-preset="saveFilterPreset" @delete-preset="deleteFilterPreset"/>
       <ExplorerFavorites
-        v-if="props.showFavorites"
+        v-if="props.showFavorites && !filterOpen"
         v-model:collapsed="favoritesCollapsed"
         :current-cid="params.cid || '0'"
         @navigate="handleNavigateToFavorite"
@@ -107,7 +98,34 @@
       :page-size="pagination.pageSize || 50"
       @update:current-page="handlePageChange"
       @update:page-size="handlePageSizeChange"
-    />
+    >
+      <template #extra>
+        <div v-if="localMode && !isSearching" class="flex items-center gap-1 flex-wrap text-xs">
+          <span v-if="filterScanning">已扫描 {{scanCount}} 项 / {{scanFolders}} 个目录</span>
+          <span v-else-if="filterResultCount!==null">匹配 {{filterResultCount}} / {{filterSourceCount}} 项</span>
+          <NText v-if="filterEngine" :type="filterEngine==='fallback'?'warning':'default'" depth="3">{{filterEngine==='official'?'官方接口＋本地核验':filterEngine==='fallback'?'已回退本地筛选':'本地筛选'}}</NText>
+          <NButton v-if="filterScanning" size="tiny" quaternary @click="cancelFilterScan">停止</NButton>
+          <NText v-if="filterNotice" type="warning">{{filterNotice}}</NText>
+          <NButton v-if="filterNotice && !filterScanning" size="tiny" quaternary @click="()=>getFileList()">重新扫描</NButton>
+        </div>
+      </template>
+    </ExplorerStatusbar>
+
+    <NModal v-model:show="indexOpen" preset="card" title="本地目录索引" class="w-[520px] max-w-[90vw]" :mask-closable="!indexBusy">
+      <div class="flex flex-col gap-3">
+        <NCheckbox v-model:checked="indexRecursive" :disabled="indexBusy">包含子目录</NCheckbox>
+        <div class="flex flex-wrap gap-2">
+          <NButton size="small" type="primary" :disabled="loading || indexBusy" @click="buildIndex">建立／更新索引</NButton>
+          <NButton v-if="indexBusy" size="small" @click="cancelIndex">取消扫描</NButton>
+          <NButton size="small" :disabled="indexBusy" @click="readIndex">查看统计</NButton>
+          <NButton size="small" :disabled="indexBusy" type="error" quaternary @click="clearIndex">清除本账号本地索引</NButton>
+        </div>
+        <NText v-if="indexBusy" depth="3">已扫描 {{indexProgress}} 项</NText>
+        <NText v-else-if="indexReport" depth="3">{{indexReport.folders}} 个文件夹 · {{indexReport.files}} 个文件 · {{(indexReport.bytes/1073741824).toFixed(2)}} GB · SHA1 重复组 {{indexReport.duplicateGroups}}<span v-if="indexReport.emptyFolders!==null"> · 空文件夹 {{indexReport.emptyFolders}}</span> · {{new Date(indexReport.updatedAt*1000).toLocaleString()}}</NText>
+        <NText v-else depth="3">尚未建立当前目录索引。</NText>
+        <NText depth="3" class="text-xs">索引仅保存在本机，手动更新；不会删除115云端文件。</NText>
+      </div>
+    </NModal>
 
     <!-- 右键菜单 -->
     <ExplorerContextMenu
@@ -161,7 +179,7 @@
 <script setup lang="ts">
   import ExplorerFilter from './components/ExplorerFilter/ExplorerFilter.vue';
   import { recordDiagnostic } from '@/utils/diagnostics';
-  import { emptyFilter, normalizeFilter, activeFilterCount, filterSummary, matchesFile, sortFiltered, seededShuffle, planOfficialFilter, validateOfficialPage, type OfficialFilterPlan, type FileFilter } from './fileFilter';
+  import { emptyFilter, normalizeFilter, activeFilterCount, filterChips, quickKindFilter, clearFilterConditions, kindOptions, matchesFile, sortFiltered, seededShuffle, planOfficialFilter, validateOfficialPage, type OfficialFilterPlan, type FileFilter, type FileKind, type FilterPreset } from './fileFilter';
   import type { PaginationProps } from 'naive-ui';
   import { fileDetail, fileList, fileSearch, deleteFile } from '@/api/file';
   import type {
@@ -267,6 +285,9 @@
   // Commit synchronously to a local ref before computing scan mode or cache keys.
   const filterConfig = ref<FileFilter>(normalizeFilter(persistedFilter.value));
   const filterOpen = ref(false);
+  const activeChips=computed(()=>props.enableFilter && !props.onlyFolder ? filterChips(filterConfig.value) : []);
+  const filterPresets=computed(()=>Array.isArray(userStore.homeFilterPresets)?userStore.homeFilterPresets:[]);
+  const presetOptions=computed(()=>[...filterPresets.value.map(p=>({label:p.name,key:'preset:'+p.id})),{label:'管理／保存预设',key:'manage'}]);
   const filterCount = computed(() => props.enableFilter && !props.onlyFolder ? activeFilterCount(filterConfig.value) : 0);
   const filterScanning = ref(false);
   const scanCount = ref(0);
@@ -280,6 +301,13 @@
   // 完整目录快照与筛选结果分离，修改条件不重复扫描。仅缓存当前会话，限量及过期保护。
   const directoryCache = new Map<string, {items: MyFile[]; path: Path[]; sort: SortConfig; at: number}>();
   const randomSort=ref(false);
+  const sortNames:Record<SortField,string>={file_name:'文件名称',file_size:'文件大小',user_ptime:'上传时间',user_utime:'修改时间',file_type:'文件类型'};
+  const sortLabel=computed(()=>randomSort.value?'随机':settingStore.generalSetting.customOrder===0?'记忆排序':sortNames[sortConfig.value.field]+(sortConfig.value.direction==='asc'?' ↑':' ↓'));
+  const sortMenuOptions=computed(()=>[
+    ...Object.entries(sortNames).map(([key,label])=>({label,key:'field:'+key,disabled:settingStore.generalSetting.customOrder===0})),
+    {label:'升序',key:'asc',disabled:settingStore.generalSetting.customOrder===0}, {label:'降序',key:'desc',disabled:settingStore.generalSetting.customOrder===0},
+    {label:'随机排序',key:'random'}, {label:'重新随机',key:'reshuffle',disabled:!randomSort.value}, {label:'恢复正常排序',key:'normal',disabled:!randomSort.value}
+  ]);
   let shuffleSeed=Date.now();
   const localMode=computed(()=>!!filterCount.value || randomSort.value);
   const cacheKey = (plan:OfficialFilterPlan|null=null) => JSON.stringify([userStore.userInfo?.user_id, normalizeCid(params.cid), filterConfig.value.recursive, settingStore.generalSetting.customOrder,plan?.key||'full']);
@@ -356,6 +384,7 @@
   }
   function clearIndex(){const account=userStore.userInfo?.user_id;if(!account)return;dialog.warning({title:'清除本账号本地索引？',content:'只清除本机索引，不删除115云端文件。',positiveText:'清除',negativeText:'取消',onPositiveClick:async()=>{await invoke('directory_index_clear',{account:String(account)});indexReport.value=null;}});}
   watch(()=>[cid.value,indexRecursive.value,userStore.userInfo?.user_id],()=>{cancelIndex();indexReport.value=null;if(indexOpen.value)void readIndex();});
+  watch(indexOpen,open=>{if(!open&&indexBusy.value)cancelIndex();});
   onUnmounted(() => { requestVersion++; cancelListRequest(); cancelIndex(); directoryCache.clear(); });
 
   // 收藏夹面板状态由使用方各自持有（主页 / 弹窗），避免同屏多个实例共享同一份状态互相干扰
@@ -474,7 +503,13 @@
   }
 
   function toggleRandomSort(){randomSort.value=!randomSort.value;shuffleSeed=Date.now();pagination.page=1;void getFileList(true);}
-  function reshuffle(){shuffleSeed=Date.now();if(filteredCache.value){filteredCache.value=seededShuffle(filteredCache.value,shuffleSeed);pagination.page=1;showFilteredPage();}}
+  function chooseKind(kind:FileKind|'all',event:MouseEvent){applyFilter(quickKindFilter(filterConfig.value,kind,event.ctrlKey||event.metaKey||event.shiftKey));}
+  function handlePreset(key:string){if(key==='manage'){filterOpen.value=true;return;}const preset=filterPresets.value.find(p=>'preset:'+p.id===key);if(preset)applyFilter(preset.filter);}
+  function saveFilterPreset(name:string,filter:FileFilter){const current=filterPresets.value;const existing=current.find(p=>p.name===name);const preset:FilterPreset={id:existing?.id||crypto.randomUUID(),name,filter:normalizeFilter(filter)};if(existing){dialog.warning({title:'覆盖同名预设？',content:name,positiveText:'覆盖',negativeText:'取消',onPositiveClick:()=>{userStore.homeFilterPresets=filterPresets.value.map(p=>p.id===preset.id?preset:p);message.success('预设已更新');}});}else if(current.length>=30){message.warning('最多保存30个筛选预设');}else{userStore.homeFilterPresets=[...current,preset];message.success('预设已保存');}}
+  function deleteFilterPreset(id:string){dialog.warning({title:'删除此筛选预设？',content:'不会删除任何网盘文件。',positiveText:'删除',negativeText:'取消',onPositiveClick:()=>{userStore.homeFilterPresets=filterPresets.value.filter(p=>p.id!==id);}});}
+  function openIndex(){indexOpen.value=true;void readIndex();}
+  function handleSortMenu(key:string){if(key==='random'){if(!randomSort.value)toggleRandomSort();return;}if(key==='reshuffle'){reshuffle();return;}if(key==='normal'){if(randomSort.value)toggleRandomSort();return;}if(key==='asc'||key==='desc'){setSort(sortConfig.value.field,key);return;}if(key.startsWith('field:')){const field=key.slice(6) as SortField;if(field in sortNames)setSort(field,sortConfig.value.field===field?sortConfig.value.direction:'asc');}}
+  function reshuffle(){shuffleSeed=Date.now();if(filteredCache.value){filteredCache.value=seededShuffle(filteredCache.value,shuffleSeed);pagination.page=1;showFilteredPage();}else if(randomSort.value)void getFileList(true);}
   function applyFilter(value: FileFilter) {
     const next=normalizeFilter(value);
     filterConfig.value=next;
@@ -736,7 +771,7 @@
     viewMode.value = viewMode.value === 'grid' ? 'list' : 'grid';
   }
 
-  function setSort(field: SortField) {
+  function setSort(field: SortField, explicitDirection?:'asc'|'desc') {
     if (isSearching.value) return;
 
     // 记忆排序由 115 服务端控制：开放平台未提供排序接口，本地排序请求不会生效。
@@ -748,21 +783,19 @@
       return;
     }
 
-    if (sortConfig.value.field === field) {
-      sortConfig.value = {
-        field,
-        direction: sortConfig.value.direction === 'asc' ? 'desc' : 'asc',
-      };
-    } else {
-      sortConfig.value = { field, direction: 'asc' };
-    }
-    params.o = sortConfig.value.field;
-    params.asc = sortConfig.value.direction === 'asc' ? 1 : 0;
-    if (randomSort.value) { randomSort.value=false; void getFileList(true); return; }
-    if (filterCount.value && filteredCache.value) {
-      filteredCache.value = sortFiltered(filteredCache.value,sortConfig.value.field,sortConfig.value.direction==='asc',settingStore.generalSetting.customOrder!==2);
-      showFilteredPage();
-    } else getFileList();
+    const direction=explicitDirection ?? (sortConfig.value.field===field && sortConfig.value.direction==='asc'?'desc':'asc');
+    const next:SortConfig={field,direction};
+    sortConfig.value=next;
+    params.o=field;
+    params.asc=direction==='asc'?1:0;
+    const wasRandom=randomSort.value;
+    randomSort.value=false;
+    if(filteredCache.value && (filterCount.value||wasRandom)){
+      if(wasRandom&&!filterCount.value){void getFileList();return;}
+      filteredCache.value=sortFiltered(filteredCache.value,field,direction==='asc',settingStore.generalSetting.customOrder!==2);
+      pagination.page=1;showFilteredPage();
+    }else void getFileList();
+
   }
 
   // ============ 收藏 ============

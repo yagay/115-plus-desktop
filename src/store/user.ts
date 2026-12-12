@@ -1,7 +1,7 @@
 import type { UserInfoResponseData } from '@/api/types/user';
 import type { SortConfig, ViewMode } from '@/components/FileExplorer/types';
 import store from '.';
-import { emptyFilter, type FileFilter } from '@/components/FileExplorer/fileFilter';
+import { emptyFilter, type FileFilter, type FilterPreset } from '@/components/FileExplorer/fileFilter';
 import router from '@/router';
 
 export interface FavoriteFolder {
@@ -25,6 +25,7 @@ export const useUserStore = defineStore(
     // FileExplorer 视图设置：主页与弹窗各自保存一份，避免同屏多个实例共享状态互相干扰
     const homeViewMode = ref<ViewMode>('list');
     const homeFilterConfig = ref<FileFilter>(emptyFilter());
+    const homeFilterPresets = ref<FilterPreset[]>([]);
     const homeSortConfig = ref<SortConfig>({ field: 'user_utime', direction: 'desc' });
     /** 主页收藏夹面板是否收起（持久化，下次启动保持） */
     const homeFavoritesCollapsed = ref(true);
@@ -70,6 +71,7 @@ export const useUserStore = defineStore(
       latestSaveFolder.value = '0';
       favorites.value = [];
       homeFilterConfig.value = emptyFilter();
+      homeFilterPresets.value = [];
       router.replace({
         name: 'Login',
       });
@@ -104,6 +106,7 @@ export const useUserStore = defineStore(
       latestSaveFolder,
       homeViewMode,
       homeFilterConfig,
+      homeFilterPresets,
       homeSortConfig,
       homeFavoritesCollapsed,
       folderModalViewMode,

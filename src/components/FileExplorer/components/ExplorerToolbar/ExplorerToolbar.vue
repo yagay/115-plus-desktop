@@ -215,7 +215,7 @@
 
     <NButton v-if="show.includes('filter')" size="small" :type="filterCount || filterOpen ? 'primary' : 'default'" quaternary @click="emit('filter')">
       <template #icon><NIcon><FilterOutlined /></NIcon></template>
-      筛选{{ filterCount ? ' (' + filterCount + ')' : '' }}
+      高级筛选{{ filterCount ? ' (' + filterCount + ')' : '' }}
     </NButton>
 
     <!-- 视图切换 -->
