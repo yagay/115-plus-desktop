@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyFilter, normalizeFilter, matchesFile, seededShuffle, activeFilterCount, planOfficialFilter, planOfficialFilters, planOfficialSearch, nextFilterOffset, validateOfficialPage, filterChips, quickKindFilter, clearFilterConditions, mergeFilterDraft } from '../src/components/FileExplorer/fileFilter.ts';
+import { emptyFilter, normalizeFilter, matchesFile, seededShuffle, activeFilterCount, planOfficialFilter, planOfficialFilters, planOfficialSearch, requiresOfficialSearch, searchNeedsMetadata, nextFilterOffset, validateOfficialPage, filterChips, quickKindFilter, clearFilterConditions, mergeFilterDraft } from '../src/components/FileExplorer/fileFilter.ts';
 const video={fid:'1',fc:'1',fn:'Example.MP4',ico:'mp4',fs:2*1024**3,isv:1,def:4,def2:4,play_long:120,ism:'0',fl:[]};
 test('size boundaries and combination',()=>{
   const filter={...emptyFilter(),kinds:['video'],minSize:2,maxSize:2,include:'example',suffixes:'MP4'};
@@ -79,4 +79,13 @@ test('individual chip removal and draft merging preserve unrelated conditions',(
  const draft=normalizeFilter({...original,include:'unapplied'});
  const merged=mergeFilterDraft(draft,original,quickKindFilter(original,'audio'));
  assert.deepEqual(merged.kinds,['audio']);assert.equal(merged.include,'unapplied');
+});
+
+test('native search label/date are retained even when metadata hydration is needed',()=>{
+ const f=normalizeFilter({officialLabelId:'123',officialDateFrom:'2026-01-01',officialDateTo:'2026-02-01',qualities:[4],recursive:true});
+ const q=planOfficialSearch(f);
+ assert.equal(requiresOfficialSearch(f),true);
+ assert.equal(searchNeedsMetadata(f),true);
+ assert.equal(q.file_label,'123');assert.equal(q.gte_day,'2026-01-01');assert.equal(q.lte_day,'2026-02-01');
+ assert.equal(activeFilterCount(f),4);
 });

@@ -179,7 +179,7 @@
 <script setup lang="ts">
   import ExplorerFilter from './components/ExplorerFilter/ExplorerFilter.vue';
   import { recordDiagnostic } from '@/utils/diagnostics';
-  import { emptyFilter, normalizeFilter, activeFilterCount, filterChips, quickKindFilter, clearFilterConditions, kindOptions, matchesFile, sortFiltered, seededShuffle, planOfficialFilters, planOfficialSearch, nextFilterOffset, type OfficialFilterPlan, type FileFilter, type FileKind, type FilterPreset } from './fileFilter';
+  import { emptyFilter, normalizeFilter, activeFilterCount, filterChips, quickKindFilter, clearFilterConditions, kindOptions, matchesFile, sortFiltered, seededShuffle, planOfficialFilters, planOfficialSearch, requiresOfficialSearch, searchNeedsMetadata, nextFilterOffset, fileKind, type OfficialFilterPlan, type FileFilter, type FileKind, type FilterPreset } from './fileFilter';
   import type { PaginationProps } from 'naive-ui';
   import { fileDetail, fileList, fileSearch, deleteFile } from '@/api/file';
   import type {
@@ -532,7 +532,8 @@
     const source=new Map<string,MyFile>();
     const baseQuery:FileListRequestParams={...params,cid:rootCid,offset:0,limit:1000,cur:config.recursive?0:1};
     delete baseQuery.type;delete baseQuery.suffix;delete baseQuery.star;delete baseQuery.stdir;delete baseQuery.nf;
-    const search=planOfficialSearch(config);
+    const search=planOfficialSearch(config),requiredSearch=requiresOfficialSearch(config);
+    const searchCandidates=new Set<string>();let restrictCandidates=false;
     let complete=false;
     filterScanning.value=true;filterPartial.value=false;scanCount.value=0;scanPages.value=0;scanExpected.value=null;
     scanFolders.value=1;data.value=[];pagination.itemCount=0;
@@ -545,7 +546,7 @@
       while(directoryCache.size>5){const first=directoryCache.keys().next().value;if(first===undefined)break;directoryCache.delete(first);}
     };
     const guard=()=>{if(scanPages.value>=300||Date.now()-started>300000||source.size>=250000)throw new Error('filter safety limit');};
-    const ingest=(items:MyFile[])=>{for(const item of items){if(item.fid==null||String(item.fid)==='')throw new Error('invalid file id');source.set(String(item.fid),item);}scanCount.value=source.size;publish();};
+    const ingest=(items:MyFile[])=>{for(const item of items){if(item.fid==null||String(item.fid)==='')throw new Error('invalid file id');if(!restrictCandidates||searchCandidates.has(String(item.fid)))source.set(String(item.fid),item);}scanCount.value=source.size;publish();};
     recordDiagnostic('filter_scan_start',activeFilterCount(config));
     try{
       // Official keyword search is useful for recursive names, but only with compatible metadata.
@@ -563,21 +564,22 @@
             if(!Array.isArray(res.data)||!Number.isSafeInteger(total)||total<0||total>10000)throw new Error('search result limit');
             scanExpected.value=total;scanPages.value++;
             const list=res.data.map(searchFileToMyFile);let added=0;
-            for(const item of list){const id=String(item.fid);if(!seen.has(id)){seen.add(id);added++;}}
+            for(const item of list){const id=String(item.fid);if(!seen.has(id)){seen.add(id);added++;}if(config.recursive||String(item.pid)===rootCid)searchCandidates.add(id);}
             recordDiagnostic('filter_page_count',list.length);
-            ingest(list);
+            if(!searchNeedsMetadata(config))ingest(list.filter(item=>config.recursive||String(item.pid)===rootCid));
             const next=nextFilterOffset(offset,list.length,total,added);
-            if(next===null){if(!seen.size)throw new Error('empty search result');complete=true;break;}
+            if(next===null){if(!seen.size&&!requiredSearch)throw new Error('empty search result');complete=!searchNeedsMetadata(config)||searchCandidates.size===0;restrictCandidates=!complete;break;}
             if(next>=10000)throw new Error('search limit');offset=next;
           }
         }catch(err){
           if(!live())return;
           const code=Number((err as {code?:number;errno?:number})?.code??(err as {errno?:number})?.errno);
-          if([911,20130827,40140116,40140119,40140121,40140125,429].includes(code))throw err;
+          if(requiredSearch||[911,20130827,40140116,40140119,40140121,40140125,429].includes(code))throw err;
           source.clear();publish();recordDiagnostic('filter_official_fallback',5);
         }
       }
       if(!complete){
+        if(restrictCandidates)source.clear();
         for(const plan of plans){
           if(!live())return;
           filterEngine.value=plan.code||config.recursive?'official':'local';
@@ -616,10 +618,11 @@
             if(!plan.code||[911,20130827,40140116,40140119,40140121,40140125,429].includes(code))throw err;
             filterEngine.value='fallback';recordDiagnostic('filter_official_fallback',plan.code);
             // Never walk individual child folders on fallback.
-            items=await load({cur:config.recursive?0:1,show_dir:1,stdir:1});
+            const fileScope=config.recursive&&!config.kinds.includes('folder');
+            items=await load({cur:config.recursive?0:1,show_dir:fileScope?0:1,stdir:fileScope?0:1});
             if(!live()||items===null)return;
             // The broad result covers every OR branch. Do not cache as a narrowed result.
-            remember({key:'full-flat',query:{cur:config.recursive?0:1,show_dir:1,stdir:1},validation:emptyFilter(),code:0},items);
+            remember({key:'full-flat',query:{cur:config.recursive?0:1,show_dir:fileScope?0:1,stdir:fileScope?0:1},validation:emptyFilter(),code:0},items);
             break;
           }
           if(items!==null){remember(plan,items);if(plan.code)recordDiagnostic('filter_official_success',items.length);}
@@ -631,7 +634,7 @@
       recordDiagnostic('filter_scan_complete',scanPages.value, 'directory',Date.now()-started);
     }catch{
       if(!live())return;
-      filterPartial.value=true;filterNotice.value='加载未完成，已保留当前结果。可重试或缩小筛选范围。';
+      filterPartial.value=true;filterNotice.value=requiredSearch?'官方标签或日期搜索未完成，未自动忽略条件。请缩小范围或重试。':'加载未完成，已保留当前结果。可重试或缩小筛选范围。';
       recordDiagnostic('filter_scan_incomplete',scanPages.value,'directory',Date.now()-started);
       publish();
     }finally{
@@ -685,7 +688,7 @@
 
   /** 将 SearchFile 转换为 MyFile */
   function searchFileToMyFile(sf: SearchFile): MyFile {
-    return {
+    const file:MyFile = {
       fid: sf.file_id,
       fn: sf.file_name,
       fc: sf.file_category,
@@ -722,6 +725,8 @@
       play_long: 0,
       v_img: '',
     };
+    if(fileKind(file)==='video')file.isv=1;
+    return file;
   }
 
   function exitSearchMode() {

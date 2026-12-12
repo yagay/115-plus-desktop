@@ -19,7 +19,7 @@
       ...(f.kinds.length?['kind']:[]),...(f.suffixes?['suffix']:[]),
       ...(f.minMinutes!==null||f.maxMinutes!==null?['duration']:[]),
       ...(f.uploadedFrom||f.uploadedTo||f.modifiedFrom||f.modifiedTo?['dates']:[]),
-      ...(f.star!=='all'||f.label?['metadata']:[]),...(f.recursive||f.keepFolders||!f.preferOfficial?['advanced']:[])
+      ...(f.star!=='all'||f.label||f.officialLabelId?['metadata']:[]),...(f.officialDateFrom||f.officialDateTo?['officialDates']:[]),...(f.recursive||f.keepFolders||!f.preferOfficial?['advanced']:[])
     ];
   }
   watch(()=>props.show,show=>{if(show){previous=normalizeFilter(props.modelValue);draft.value=normalizeFilter(previous);expandActive(previous);presetId.value=null;presetName.value='';}},{immediate:true});
@@ -31,9 +31,10 @@
   function validated():FileFilter|null{
     const f=normalizeFilter(draft.value);
     const valid=(a:number|null,b:number|null)=>a===null||b===null||a<=b;
-    if(!valid(f.minSize,f.maxSize)||!valid(f.minMinutes,f.maxMinutes)||(f.uploadedFrom&&f.uploadedTo&&f.uploadedFrom>f.uploadedTo)||(f.modifiedFrom&&f.modifiedTo&&f.modifiedFrom>f.modifiedTo)){
+    if(!valid(f.minSize,f.maxSize)||!valid(f.minMinutes,f.maxMinutes)||(f.uploadedFrom&&f.uploadedTo&&f.uploadedFrom>f.uploadedTo)||(f.modifiedFrom&&f.modifiedTo&&f.modifiedFrom>f.modifiedTo)||(f.officialDateFrom&&f.officialDateTo&&f.officialDateFrom>f.officialDateTo)){
       message.warning('最小值或起始日期不能大于最大值或结束日期');return null;
     }
+    if(f.officialLabelId&&!/^\d+$/.test(f.officialLabelId)){message.warning('官方标签 ID 必须为数字');return null;}
     return f;
   }
   function apply(){const f=validated();if(!f)return;emit('apply',f);emit('update:show',false);}
@@ -92,7 +93,10 @@
             </div>
           </NCollapseItem>
           <NCollapseItem title="星标与标签" name="metadata">
-            <div class="flex flex-col gap-2"><NSelect v-model:value="draft.star" :options="stars" size="small"/><NInput v-model:value="draft.label" placeholder="文件标签名称" clearable size="small"/></div>
+            <div class="flex flex-col gap-2"><NSelect v-model:value="draft.star" :options="stars" size="small"/><NInput v-model:value="draft.label" placeholder="文件标签名称（本地匹配）" clearable size="small"/><NInput v-model:value="draft.officialLabelId" placeholder="官方标签 ID（可选）" clearable size="small"/><NText depth="3" class="text-xs">标签 ID 由115搜索接口处理；名称条件仍可组合。</NText></div>
+          </NCollapseItem>
+          <NCollapseItem title="官方搜索日期" name="officialDates">
+            <div class="flex flex-col gap-2"><input v-model="draft.officialDateFrom" type="date" aria-label="官方搜索起始日期" class="border border-(--border-color) rounded px-2 py-1 bg-transparent"/><input v-model="draft.officialDateTo" type="date" aria-label="官方搜索结束日期" class="border border-(--border-color) rounded px-2 py-1 bg-transparent"/><NText depth="3" class="text-xs">日期以115搜索接口定义为准，不等同于单独的上传或修改时间。</NText></div>
           </NCollapseItem>
           <NCollapseItem title="高级选项" name="advanced">
             <div class="flex flex-col gap-2"><NCheckbox v-model:checked="draft.preferOfficial">优先使用115官方接口</NCheckbox><NCheckbox v-model:checked="draft.recursive">包含子文件夹</NCheckbox><NCheckbox v-model:checked="draft.keepFolders" :disabled="draft.recursive">保留导航文件夹</NCheckbox><NText depth="3" class="text-xs">子目录使用官方递归列表，不逐个访问文件夹。后台分批显示结果；文件大小及画质等由本地补充。</NText></div>

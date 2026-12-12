@@ -21,19 +21,22 @@ export interface FileFilter {
   recursive: boolean;
   keepFolders: boolean;
   preferOfficial: boolean;
+  officialLabelId:string;
+  officialDateFrom:string;
+  officialDateTo:string;
 }
 export const emptyFilter = (): FileFilter => ({
   kinds: [], minSize: null, maxSize: null, sizeUnit: 'GB', include: '', exclude: '',
   suffixes: '', qualities: [], minMinutes: null, maxMinutes: null,
   uploadedFrom: '', uploadedTo: '', modifiedFrom: '', modifiedTo: '',
-  star: 'all', label: '', recursive: false, keepFolders: false, preferOfficial: true,
+  star: 'all', label: '', recursive: false, keepFolders: false, preferOfficial: true, officialLabelId:'', officialDateFrom:'', officialDateTo:'',
 });
 export function normalizeFilter(raw: Partial<FileFilter> | null | undefined): FileFilter {
   const d=emptyFilter(),r=raw||{};
   const validKinds=new Set<FileKind>(['folder','video','image','audio','document','archive','app','book','other']);
   const numeric=(v:unknown):number|null=>{if(v===null||v===undefined||v==='')return null;const n=Number(v);return Number.isFinite(n)&&n>=0?n:null;};
   const str=(v:unknown)=>typeof v==='string'?v:'';
-  return {...d,kinds:Array.isArray(r.kinds)?r.kinds.filter(k=>validKinds.has(k)):[],qualities:Array.isArray(r.qualities)?r.qualities.map(Number).filter(n=>[1,2,3,4,5,100].includes(n)):[],minSize:numeric(r.minSize),maxSize:numeric(r.maxSize),minMinutes:numeric(r.minMinutes),maxMinutes:numeric(r.maxMinutes),sizeUnit:r.sizeUnit==='MB'?'MB':'GB',include:str(r.include),exclude:str(r.exclude),suffixes:str(r.suffixes),uploadedFrom:str(r.uploadedFrom),uploadedTo:str(r.uploadedTo),modifiedFrom:str(r.modifiedFrom),modifiedTo:str(r.modifiedTo),label:str(r.label),star:r.star==='yes'||r.star==='no'?r.star:'all',recursive:r.recursive===true,keepFolders:r.keepFolders===true,preferOfficial:r.preferOfficial!==false};
+  return {...d,kinds:Array.isArray(r.kinds)?r.kinds.filter(k=>validKinds.has(k)):[],qualities:Array.isArray(r.qualities)?r.qualities.map(Number).filter(n=>[1,2,3,4,5,100].includes(n)):[],minSize:numeric(r.minSize),maxSize:numeric(r.maxSize),minMinutes:numeric(r.minMinutes),maxMinutes:numeric(r.maxMinutes),sizeUnit:r.sizeUnit==='MB'?'MB':'GB',include:str(r.include),exclude:str(r.exclude),suffixes:str(r.suffixes),uploadedFrom:str(r.uploadedFrom),uploadedTo:str(r.uploadedTo),modifiedFrom:str(r.modifiedFrom),modifiedTo:str(r.modifiedTo),label:str(r.label),star:r.star==='yes'||r.star==='no'?r.star:'all',recursive:r.recursive===true,keepFolders:r.keepFolders===true,preferOfficial:r.preferOfficial!==false,officialLabelId:str(r.officialLabelId).trim(),officialDateFrom:str(r.officialDateFrom),officialDateTo:str(r.officialDateTo)};
 }
 export const kindOptions: { label: string; value: FileKind }[] = [
   {label:'文件夹',value:'folder'}, {label:'视频',value:'video'}, {label:'图片',value:'image'},
@@ -64,7 +67,7 @@ export function activeFilterCount(f: FileFilter): number {
   return [f.kinds.length, f.minSize !== null || f.maxSize !== null,
     f.include.trim(), f.exclude.trim(), f.suffixes.trim(), f.qualities.length,
     f.minMinutes !== null || f.maxMinutes !== null, f.uploadedFrom || f.uploadedTo,
-    f.modifiedFrom || f.modifiedTo, f.star !== 'all', f.label.trim(), f.recursive].filter(Boolean).length;
+    f.modifiedFrom || f.modifiedTo, f.star !== 'all', f.label.trim(), f.recursive, f.officialLabelId, f.officialDateFrom||f.officialDateTo].filter(Boolean).length;
 }
 export function filterSummary(f: FileFilter): string[] {
   return [
@@ -78,6 +81,8 @@ export function filterSummary(f: FileFilter): string[] {
     (f.modifiedFrom || f.modifiedTo) && '修改：'+(f.modifiedFrom || '不限')+' – '+(f.modifiedTo || '不限'),
     f.star !== 'all' && (f.star === 'yes' ? '已星标' : '未星标'), f.label && '标签：'+f.label,
     f.recursive && '包含子文件夹',
+    f.officialLabelId && '官方标签 ID：'+f.officialLabelId,
+    (f.officialDateFrom||f.officialDateTo)&&'官方搜索日期：'+(f.officialDateFrom||'不限')+' – '+(f.officialDateTo||'不限'),
   ].filter((x): x is string => typeof x === 'string' && !!x);
 }
 function inRange(value: number | null, min: number | null, max: number | null) {
@@ -87,8 +92,8 @@ function inRange(value: number | null, min: number | null, max: number | null) {
 function dateRange(raw: number, from: string, to: string) {
   if (!from && !to) return true;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return false;
-  const t = n < 1e12 ? n * 1000 : n;
+  const t = Number.isFinite(n)&&n>0?(n<1e12?n*1000:n):Date.parse(String(raw));
+  if(!Number.isFinite(t))return false;
   const start = from ? new Date(from+'T00:00:00').getTime() : -Infinity;
   const end = to ? new Date(to+'T00:00:00') : null;
   if (end) end.setDate(end.getDate()+1);
@@ -160,7 +165,7 @@ export function planOfficialFilters(f:FileFilter):OfficialFilterPlan[] {
   const rawSuffixes=[...new Set(words(f.suffixes).map(s=>s.replace(/^\./,'')).filter(Boolean))];
   const suffixes=rawSuffixes.filter(s=>/^[a-z0-9_+-]{1,32}$/.test(s));
   const typeMap:Partial<Record<FileKind,number>>={document:1,image:2,audio:3,video:4,archive:5,app:6,book:7};
-  const needsFolders=f.kinds.includes('folder')||(!f.kinds.length&&!rawSuffixes.length&&!f.qualities.length&&f.minSize===null&&f.maxSize===null&&f.minMinutes===null&&f.maxMinutes===null);
+  const needsFolders=f.kinds.includes('folder');
   const folderQuery=make({...broad,nf:1,...star},{kinds:['folder'],...starValidation},1);
   if(!f.preferOfficial)return [make(recursive&&!needsFolders?files:broad,{},0)];
   // Preserve explicit navigation folders; their star and other conditions do not apply.
@@ -188,14 +193,18 @@ export function validateOfficialPage(items:MyFile[],plan:OfficialFilterPlan):boo
 /** Search is only safe when all remaining predicates can use search metadata.
  * Search lacks quality, duration, star and tag names; never substitute zero.
  * Search dates have unspecified timestamp semantics, so only explicit search dates are pushed down. */
+export function requiresOfficialSearch(f:FileFilter):boolean{return !!(f.officialLabelId||f.officialDateFrom||f.officialDateTo);}
+export function searchNeedsMetadata(f:FileFilter):boolean{return f.star!=='all'||!!f.label||f.qualities.length>0||f.minMinutes!==null||f.maxMinutes!==null;}
 export function planOfficialSearch(f:FileFilter):Omit<FileSearchRequestParams,'cid'|'limit'|'offset'>|null{
-  if(!f.preferOfficial||!f.recursive||f.keepFolders||f.star!=='all'||f.label||f.qualities.length||f.minMinutes!==null||f.maxMinutes!==null||f.kinds.length>1)return null;
-  const keyword=words(f.include)[0];
-  if(!keyword)return null;
+  const required=requiresOfficialSearch(f);
+  if(!required&&(!f.preferOfficial||!f.recursive||f.keepFolders||searchNeedsMetadata(f)||f.kinds.length>1))return null;
+  const keyword=words(f.include)[0]||'';
+  if(!keyword&&!required)return null;
   const suffixes=[...new Set(words(f.suffixes).map(s=>s.replace(/^\./,'')).filter(Boolean))];
-  const kind=f.kinds[0];
+  const kind=f.kinds.length===1?f.kinds[0]:undefined;
   const map:Partial<Record<FileKind,1|2|3|4|5|6>>={document:1,image:2,audio:3,video:4,archive:5,app:6};
-  return {search_value:keyword,...(kind==='folder'?{fc:1}:kind&&kind!=='other'?{fc:2}:{}),...(suffixes.length===1?{suffix:suffixes[0]!}:kind&&map[kind]?{type:map[kind]}:{})};
+  return {search_value:keyword,...(kind==='folder'?{fc:1}:kind&&kind!=='other'?{fc:2}:{}),...(suffixes.length===1?{suffix:suffixes[0]!}:kind&&map[kind]?{type:map[kind]}:{}),
+    ...(f.officialLabelId?{file_label:f.officialLabelId}:{}),...(f.officialDateFrom?{gte_day:f.officialDateFrom}:{}),...(f.officialDateTo?{lte_day:f.officialDateTo}:{})};
 }
 /** Bounds and progress guards are deliberately separate from server counts. */
 export function nextFilterOffset(offset:number,length:number,total:number,added:number):number|null {
@@ -225,6 +234,8 @@ export function filterChips(f: FileFilter): FilterChip[] {
   if(f.star!=='all')chips.push({key:'star',label:f.star==='yes'?'已星标':'未星标',patch:{star:'all'}});
   if(f.label.trim())chips.push({key:'label',label:'标签：'+f.label,patch:{label:''}});
   if(f.recursive)chips.push({key:'recursive',label:'包含子目录',patch:{recursive:false}});
+  if(f.officialLabelId)chips.push({key:'officialLabel',label:'标签 ID：'+f.officialLabelId,patch:{officialLabelId:''}});
+  if(f.officialDateFrom||f.officialDateTo)chips.push({key:'officialDate',label:'官方日期：'+(f.officialDateFrom||'不限')+'–'+(f.officialDateTo||'不限'),patch:{officialDateFrom:'',officialDateTo:''}});
   if(f.keepFolders&&!f.recursive&&activeFilterCount(f)>0)chips.push({key:'keepFolders',label:'保留文件夹',patch:{keepFolders:false}});
   return chips;
 }

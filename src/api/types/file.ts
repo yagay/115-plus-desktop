@@ -431,7 +431,7 @@ export interface FileSearchRequestParams {
   /**
    * 支持文件标签搜索
    */
-  file_label?: number;
+  file_label?: number | string;
   /**
    * 目标目录cid=-1时，表示不返回列表任何内容
    */
